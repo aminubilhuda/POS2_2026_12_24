@@ -34,7 +34,6 @@ CloseApplications=yes
 RestartApplications=no
 
 [Languages]
-Name: "indonesian"; MessagesFile: "compiler:Languages\Indonesian.isl"
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
@@ -50,6 +49,8 @@ Source: "build\stage\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs c
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "wscript.exe"; Parameters: """{app}\{#AppExeWrapper}"""; WorkingDir: "{app}"; IconFilename: "{app}\assets\tokoku.ico"
 Name: "{group}\{#AppName} (Server LAN)"; Filename: "wscript.exe"; Parameters: """{app}\{#AppLanWrapper}"""; WorkingDir: "{app}"; IconFilename: "{app}\assets\tokoku.ico"
+Name: "{group}\Buka Firewall Multi-Kasir LAN"; Filename: "{app}\Buka-Firewall-LAN.bat"; WorkingDir: "{app}"
+Name: "{group}\Hubungkan PC Kasir Client (LAN)"; Filename: "{app}\Hubungkan-Kasir-Client.bat"; WorkingDir: "{app}"
 Name: "{group}\Panduan Penggunaan (PDF)"; Filename: "{app}\Panduan-POS-Desktop.pdf"
 Name: "{group}\Uninstall {#AppName}"; Filename: "{uninstallexe}"
 
