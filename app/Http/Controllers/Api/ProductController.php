@@ -230,7 +230,8 @@ class ProductController extends Controller
                 }
             });
 
-        $path = $this->excelService->writeSpreadsheetToTempFile('Produk', $headers, $rows);
+        $types = ['barcode', 'text', 'text', 'int', 'center', 'int', 'int', 'int', 'int'];
+        $path = $this->excelService->writeSpreadsheetToTempFile('Produk', $headers, $rows, $types);
 
         return response()->download($path, 'produk_'.now()->format('Ymd_His').'.xlsx')->deleteFileAfterSend(true);
     }
@@ -242,8 +243,9 @@ class ProductController extends Controller
             ['8990001000001', 'Contoh Teh Botol 450ml', 'Minuman', 4200, 'pcs', 1, 6000, 50, 10],
             ['8990001000002', 'Contoh Beras 5 kg', 'Sembako', 68000, 'sak', 1, 76000, 15, 5],
         ];
+        $types = ['barcode', 'text', 'text', 'int', 'center', 'int', 'int', 'int', 'int'];
 
-        $path = $this->excelService->writeSpreadsheetToTempFile('Template Impor Produk', $headers, $sampleRows);
+        $path = $this->excelService->writeSpreadsheetToTempFile('Template Impor Produk', $headers, $sampleRows, $types);
 
         return response()->download($path, 'template_impor_produk.xlsx')->deleteFileAfterSend(true);
     }

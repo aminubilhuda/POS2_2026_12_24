@@ -139,6 +139,7 @@ Route::prefix('v1')->group(function () {
                 Route::get('reports/stock', [ReportController::class, 'stock']);
                 Route::get('reports/expenses', [ReportController::class, 'expenses']);
                 Route::get('reports/receivables', [ReportController::class, 'receivables']);
+                Route::get('reports/shifts', [ReportController::class, 'shifts']);
                 Route::get('reports/export/{type}', [ReportController::class, 'export']);
             });
 

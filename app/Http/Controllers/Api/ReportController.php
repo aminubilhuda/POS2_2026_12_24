@@ -8,6 +8,9 @@ use App\Models\Product;
 use App\Models\Sale;
 use App\Models\SaleItem;
 use App\Models\SalePayment;
+use App\Models\Setting;
+use App\Models\Shift;
+use App\Models\Terminal;
 use App\Services\ExcelService;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
@@ -76,14 +79,18 @@ class ReportController extends Controller
 
         ksort($daily);
 
+        $netSales = (int) $sales->sum('total');
+        $txCount = $sales->count();
+
         return response()->json([
             'period' => ['from' => $from->toDateString(), 'to' => $to->toDateString()],
             'summary' => [
-                'transactions_count' => $sales->count(),
+                'transactions_count' => $txCount,
                 'gross_sales' => (int) $sales->sum('subtotal'),
                 'total_discount' => (int) $sales->sum('discount'),
                 'total_tax' => (int) $sales->sum('tax'),
-                'net_sales' => (int) $sales->sum('total'),
+                'net_sales' => $netSales,
+                'avg_transaction' => $txCount > 0 ? (int) round($netSales / $txCount) : 0,
             ],
             'by_payment_method' => array_values($byMethod),
             'by_terminal' => array_values($byTerminal),
@@ -158,8 +165,50 @@ class ReportController extends Controller
         return response()->json([
             'period' => ['from' => $from->toDateString(), 'to' => $to->toDateString()],
             'total' => (int) $rows->sum('amount'),
+            'from_cash_drawer_total' => (int) $rows->where('from_cash_drawer', true)->sum('amount'),
+            'non_drawer_total' => (int) $rows->where('from_cash_drawer', false)->sum('amount'),
+            'count' => $rows->count(),
             'by_category' => $byCategory,
             'data' => $rows,
+        ]);
+    }
+
+    public function shifts(Request $request): JsonResponse
+    {
+        [$from, $to] = $this->dateRange($request);
+        $terminalId = $request->query('terminal_id');
+
+        $shifts = Shift::query()
+            ->with(['user:id,name,username', 'terminal:id,code,name'])
+            ->whereBetween('opened_at', [$from, $to])
+            ->when($terminalId, fn ($q) => $q->where('terminal_id', $terminalId))
+            ->latest('opened_at')
+            ->get();
+
+        $closedShifts = $shifts->whereNotNull('closed_at');
+
+        return response()->json([
+            'period' => ['from' => $from->toDateString(), 'to' => $to->toDateString()],
+            'summary' => [
+                'total_shifts' => $shifts->count(),
+                'open_shifts' => $shifts->whereNull('closed_at')->count(),
+                'closed_shifts' => $closedShifts->count(),
+                'total_difference' => (int) $closedShifts->sum('cash_difference'),
+                'mismatched_count' => $closedShifts->filter(fn (Shift $s) => (int) $s->cash_difference !== 0)->count(),
+            ],
+            'data' => $shifts->map(fn (Shift $s) => [
+                'id' => $s->id,
+                'terminal' => $s->terminal ? "{$s->terminal->code} · {$s->terminal->name}" : 'Utama',
+                'cashier' => $s->user?->name ?? '-',
+                'opened_at' => $s->opened_at?->toIso8601String(),
+                'closed_at' => $s->closed_at?->toIso8601String(),
+                'opening_cash' => $s->opening_cash,
+                'expected_cash' => $s->expected_cash,
+                'closing_cash' => $s->closing_cash,
+                'cash_difference' => $s->cash_difference,
+                'note' => $s->note,
+                'status' => $s->closed_at ? 'Selesai' : 'Aktif',
+            ])->values(),
         ]);
     }
 
@@ -172,85 +221,191 @@ class ReportController extends Controller
     {
         [$from, $to] = $this->dateRange($request);
         $terminalId = $request->query('terminal_id');
+        $storeName = strtoupper((string) Setting::getValue('store_name', 'TokoKu'));
+        $terminalLabel = 'Semua Terminal';
+        if ($terminalId) {
+            $t = Terminal::find($terminalId);
+            if ($t) {
+                $terminalLabel = "{$t->code} - {$t->name}";
+            }
+        }
+        $subtitle = "Periode: {$from->format('d/m/Y')} s/d {$to->format('d/m/Y')}  ·  Terminal: {$terminalLabel}  ·  Dicetak: ".now()->format('d/m/Y H:i');
 
         if ($type === 'sales') {
             $sales = Sale::query()
-                ->with(['user:id,name', 'customer:id,name', 'terminal:id,code,name'])
+                ->with(['user:id,name', 'customer:id,name', 'terminal:id,code,name', 'payments.paymentMethod'])
                 ->whereBetween('completed_at', [$from, $to])
                 ->whereNotIn('status', [Sale::STATUS_HELD, Sale::STATUS_VOID])
                 ->when($terminalId, fn ($q) => $q->where('terminal_id', $terminalId))
                 ->orderBy('completed_at')
                 ->get();
 
-            $headers = ['No Nota', 'Terminal', 'Tanggal', 'Kasir', 'Pelanggan', 'Subtotal', 'Diskon', 'PPN', 'Pembulatan', 'Total', 'Status'];
-            $rows = $sales->map(fn (Sale $s) => [
+            $txRows = $sales->map(fn (Sale $s) => [
                 $s->number,
-                $s->terminal ? "{$s->terminal->code} - {$s->terminal->name}" : 'Utama',
-                $s->completed_at?->format('Y-m-d H:i'),
+                $s->terminal ? "{$s->terminal->code} · {$s->terminal->name}" : 'Utama',
+                $s->completed_at?->format('d/m/Y H:i') ?? '-',
                 $s->user?->name ?? '-',
                 $s->customer?->name ?? 'Umum',
+                $s->payments->map(fn ($p) => $p->paymentMethod?->name)->filter()->implode(' + '),
                 $s->subtotal,
                 $s->discount,
                 $s->tax,
                 $s->rounding,
                 $s->total,
-                $s->status,
+                $s->status === 'completed' ? 'Selesai' : ucfirst(str_replace('_', ' ', $s->status)),
             ])->all();
 
-            $path = $this->excelService->writeSpreadsheetToTempFile('Laporan Penjualan', $headers, $rows);
+            // Sheet 2: Summary per Terminal & Sheet 3: Summary per Payment Method
+            $byTerm = [];
+            $byPay = [];
+            foreach ($sales as $s) {
+                $k = $s->terminal ? "{$s->terminal->code} · {$s->terminal->name}" : 'Utama';
+                if (! isset($byTerm[$k])) {
+                    $byTerm[$k] = [$k, 0, 0, 0, 0];
+                }
+                $byTerm[$k][1] += 1;
+                $byTerm[$k][2] += $s->subtotal;
+                $byTerm[$k][3] += $s->discount;
+                $byTerm[$k][4] += $s->total;
+
+                foreach ($s->payments as $p) {
+                    $pmName = $p->paymentMethod?->name ?? 'Lainnya';
+                    if (! isset($byPay[$pmName])) {
+                        $byPay[$pmName] = [$pmName, 0, 0];
+                    }
+                    $byPay[$pmName][1] += 1;
+                    $byPay[$pmName][2] += max(0, $p->amount - $p->change_amount);
+                }
+            }
+
+            $path = $this->excelService->writeStyledWorkbook([
+                [
+                    'name' => 'Rincian Penjualan',
+                    'title' => "{$storeName} — LAPORAN PENJUALAN",
+                    'subtitle' => $subtitle,
+                    'headers' => ['No Nota', 'Terminal', 'Tanggal', 'Kasir', 'Pelanggan', 'Metode Bayar', 'Subtotal', 'Diskon', 'PPN', 'Pembulatan', 'Total Bersih', 'Status'],
+                    'types' => ['barcode', 'center', 'center', 'text', 'text', 'text', 'currency', 'currency', 'currency', 'currency', 'currency', 'status'],
+                    'rows' => $txRows,
+                    'sum_columns' => [6, 7, 8, 9, 10],
+                    'total_label' => 'TOTAL PENJUALAN',
+                ],
+                [
+                    'name' => 'Ringkasan Terminal',
+                    'title' => "{$storeName} — RINGKASAN PENJUALAN PER TERMINAL",
+                    'subtitle' => $subtitle,
+                    'headers' => ['Terminal / Kasir', 'Jumlah Nota', 'Penjualan Kotor', 'Total Diskon', 'Penjualan Bersih'],
+                    'types' => ['text', 'int', 'currency', 'currency', 'currency'],
+                    'rows' => array_values($byTerm),
+                    'sum_columns' => [1, 2, 3, 4],
+                    'total_label' => 'TOTAL SEMUA TERMINAL',
+                ],
+                [
+                    'name' => 'Per Metode Bayar',
+                    'title' => "{$storeName} — RINGKASAN PER METODE PEMBAYARAN",
+                    'subtitle' => $subtitle,
+                    'headers' => ['Metode Pembayaran', 'Jumlah Transaksi', 'Total Diterima'],
+                    'types' => ['text', 'int', 'currency'],
+                    'rows' => array_values($byPay),
+                    'sum_columns' => [1, 2],
+                    'total_label' => 'TOTAL PEMBAYARAN',
+                ],
+            ]);
 
             return response()->download($path, "laporan_penjualan_{$from->format('Ymd')}_{$to->format('Ymd')}.xlsx")->deleteFileAfterSend(true);
         }
 
         if ($type === 'profit-loss') {
             $pl = $this->computeProfitLoss($request);
-            $headers = ['Komponen', 'Nominal (Rp)'];
-            $rows = [
-                ['Periode', "{$pl['period']['from']} s/d {$pl['period']['to']}"],
-                ['Omzet Penjualan', $pl['revenue']],
-                ['Potongan Retur', -$pl['returns_deduction']],
-                ['Pendapatan Bersih', $pl['net_revenue']],
-                ['HPP (Harga Pokok Penjualan)', -$pl['cogs']],
-                ['Laba Kotor', $pl['gross_profit']],
-                ['Pengeluaran Operasional', -$pl['expenses']],
-                ['LABA BERSIH', $pl['net_profit']],
-            ];
+            $rev = max(1, $pl['net_revenue']);
 
-            $path = $this->excelService->writeSpreadsheetToTempFile('Laba Rugi', $headers, $rows);
+            $path = $this->excelService->writeStyledWorkbook([
+                [
+                    'name' => 'Laba Rugi',
+                    'title' => "{$storeName} — LAPORAN LABA RUGI",
+                    'subtitle' => $subtitle,
+                    'headers' => ['Komponen Laporan', 'Nominal (Rp)', 'Persentase Omzet'],
+                    'types' => ['text', 'currency', 'percent'],
+                    'rows' => [
+                        ['Omzet Penjualan Kotor', $pl['revenue'], round(($pl['revenue'] / $rev) * 100, 1)],
+                        ['Potongan Retur Barang', -$pl['returns_deduction'], round((-$pl['returns_deduction'] / $rev) * 100, 1)],
+                        ['Pendapatan Bersih', $pl['net_revenue'], 100.0],
+                        ['Harga Pokok Penjualan (HPP)', -$pl['cogs'], round((-$pl['cogs'] / $rev) * 100, 1)],
+                        ['Laba Kotor (Gross Profit)', $pl['gross_profit'], $pl['gross_margin_pct']],
+                        ['Beban Pengeluaran Operasional', -$pl['expenses'], round((-$pl['expenses'] / $rev) * 100, 1)],
+                        ['LABA BERSIH (NET PROFIT)', $pl['net_profit'], $pl['net_margin_pct']],
+                    ],
+                    'highlight_rows' => [
+                        2 => 'subtotal',
+                        4 => 'subtotal',
+                        6 => 'grand_total',
+                    ],
+                ],
+            ]);
 
             return response()->download($path, "laporan_laba_rugi_{$from->format('Ymd')}_{$to->format('Ymd')}.xlsx")->deleteFileAfterSend(true);
         }
 
         if ($type === 'top-products') {
             $items = $this->computeTopProducts($request);
-            $headers = ['Barcode', 'Nama Produk', 'Terjual (Satuan Dasar)', 'Omzet (Rp)', 'Laba Kotor (Rp)'];
-            $rows = array_map(fn ($p) => [
-                $p['barcode'],
-                $p['name'],
-                $p['base_qty_sold'],
-                $p['revenue'],
-                $p['profit'],
-            ], $items);
+            $rows = [];
+            foreach ($items as $i => $p) {
+                $margin = $p['revenue'] > 0 ? round(($p['profit'] / $p['revenue']) * 100, 1) : 0.0;
+                $rows[] = [
+                    $i + 1,
+                    $p['barcode'],
+                    $p['name'],
+                    $p['base_qty_sold'],
+                    $p['revenue'],
+                    $p['profit'],
+                    $margin,
+                ];
+            }
 
-            $path = $this->excelService->writeSpreadsheetToTempFile('Produk Terlaris', $headers, $rows);
+            $path = $this->excelService->writeStyledWorkbook([
+                [
+                    'name' => 'Produk Terlaris',
+                    'title' => "{$storeName} — LAPORAN PRODUK TERLARIS",
+                    'subtitle' => $subtitle,
+                    'headers' => ['Peringkat', 'Barcode', 'Nama Produk', 'Terjual (Dasar)', 'Omzet', 'Laba Kotor', 'Margin (%)'],
+                    'types' => ['int', 'barcode', 'text', 'int', 'currency', 'currency', 'percent'],
+                    'rows' => $rows,
+                    'sum_columns' => [3, 4, 5],
+                    'total_label' => 'TOTAL',
+                ],
+            ]);
 
             return response()->download($path, "laporan_produk_terlaris_{$from->format('Ymd')}_{$to->format('Ymd')}.xlsx")->deleteFileAfterSend(true);
         }
 
         if ($type === 'stock') {
             $products = Product::query()->with('category:id,name')->where('is_active', true)->orderBy('name')->get();
-            $headers = ['Barcode', 'Nama Produk', 'Kategori', 'Harga Beli', 'Stok', 'Stok Minimum', 'Nilai Stok'];
-            $rows = $products->map(fn (Product $p) => [
-                $p->barcode,
-                $p->name,
-                $p->category?->name ?? '-',
-                $p->cost_price,
-                $p->stock,
-                $p->min_stock,
-                max(0, $p->stock) * $p->cost_price,
-            ])->all();
+            $rows = $products->map(function (Product $p) {
+                $status = $p->stock <= 0 ? 'Stok Habis' : ($p->stock <= $p->min_stock ? 'Stok Menipis' : 'Aman');
 
-            $path = $this->excelService->writeSpreadsheetToTempFile('Laporan Stok', $headers, $rows);
+                return [
+                    $p->barcode,
+                    $p->name,
+                    $p->category?->name ?? '-',
+                    $p->cost_price,
+                    $p->stock,
+                    $p->min_stock,
+                    max(0, $p->stock) * $p->cost_price,
+                    $status,
+                ];
+            })->all();
+
+            $path = $this->excelService->writeStyledWorkbook([
+                [
+                    'name' => 'Laporan Stok',
+                    'title' => "{$storeName} — LAPORAN STOK & VALUASI INVENTORI",
+                    'subtitle' => 'Dicetak: '.now()->format('d/m/Y H:i').'  ·  Total Produk Aktif: '.$products->count(),
+                    'headers' => ['Barcode', 'Nama Produk', 'Kategori', 'HPP (Harga Beli)', 'Stok', 'Stok Minimum', 'Nilai Stok (HPP)', 'Status'],
+                    'types' => ['barcode', 'text', 'text', 'currency', 'int', 'int', 'currency', 'status'],
+                    'rows' => $rows,
+                    'sum_columns' => [4, 6],
+                    'total_label' => 'TOTAL INVENTORI',
+                ],
+            ]);
 
             return response()->download($path, 'laporan_stok_'.now()->format('Ymd').'.xlsx')->deleteFileAfterSend(true);
         }
@@ -263,25 +418,50 @@ class ReportController extends Controller
                 ->orderBy('spent_at')
                 ->get();
 
-            $headers = ['Tanggal', 'Terminal', 'Kategori', 'Nominal', 'Dari Laci Kas', 'Catatan', 'User'];
             $rows = $expenses->map(fn (Expense $e) => [
-                $e->spent_at?->format('Y-m-d H:i'),
+                $e->spent_at?->format('d/m/Y H:i') ?? '-',
                 $e->shift?->terminal?->code ?? 'Utama',
                 $e->category,
-                $e->amount,
-                $e->from_cash_drawer ? 'Ya' : 'Tidak',
                 $e->note,
+                $e->from_cash_drawer ? 'Ya' : 'Tidak',
+                $e->amount,
                 $e->user?->name ?? '-',
             ])->all();
 
-            $path = $this->excelService->writeSpreadsheetToTempFile('Laporan Pengeluaran', $headers, $rows);
+            $catRows = $expenses->groupBy('category')->map(fn ($grp, $cat) => [
+                $cat,
+                $grp->count(),
+                (int) $grp->sum('amount'),
+            ])->values()->all();
+
+            $path = $this->excelService->writeStyledWorkbook([
+                [
+                    'name' => 'Rincian Pengeluaran',
+                    'title' => "{$storeName} — LAPORAN PENGELUARAN OPERASIONAL",
+                    'subtitle' => $subtitle,
+                    'headers' => ['Tanggal', 'Terminal', 'Kategori', 'Catatan', 'Dari Laci Kas', 'Nominal', 'User'],
+                    'types' => ['center', 'center', 'text', 'text', 'center', 'currency', 'text'],
+                    'rows' => $rows,
+                    'sum_columns' => [5],
+                    'total_label' => 'TOTAL PENGELUARAN',
+                ],
+                [
+                    'name' => 'Per Kategori',
+                    'title' => "{$storeName} — PENGELUARAN PER KATEGORI",
+                    'subtitle' => $subtitle,
+                    'headers' => ['Kategori', 'Jumlah Transaksi', 'Total Nominal'],
+                    'types' => ['text', 'int', 'currency'],
+                    'rows' => $catRows,
+                    'sum_columns' => [1, 2],
+                    'total_label' => 'TOTAL',
+                ],
+            ]);
 
             return response()->download($path, "laporan_pengeluaran_{$from->format('Ymd')}_{$to->format('Ymd')}.xlsx")->deleteFileAfterSend(true);
         }
 
         if ($type === 'receivables') {
             $rec = $this->computeReceivables();
-            $headers = ['No Nota', 'Pelanggan', 'Total Piutang', 'Terbayar', 'Sisa', 'Jatuh Tempo', 'Status'];
             $rows = array_map(fn ($r) => [
                 $r['sale_number'],
                 $r['customer_name'],
@@ -292,9 +472,64 @@ class ReportController extends Controller
                 $r['is_overdue'] ? 'Jatuh Tempo' : 'Aktif',
             ], $rec['data']);
 
-            $path = $this->excelService->writeSpreadsheetToTempFile('Laporan Piutang', $headers, $rows);
+            $path = $this->excelService->writeStyledWorkbook([
+                [
+                    'name' => 'Piutang Pelanggan',
+                    'title' => "{$storeName} — LAPORAN PIUTANG BELUM LUNAS",
+                    'subtitle' => 'Dicetak: '.now()->format('d/m/Y H:i').'  ·  Total Nota: '.$rec['summary']['unpaid_count'],
+                    'headers' => ['No Nota', 'Pelanggan', 'Total Piutang', 'Sudah Dibayar', 'Sisa Piutang', 'Jatuh Tempo', 'Status'],
+                    'types' => ['barcode', 'text', 'currency', 'currency', 'currency', 'center', 'status'],
+                    'rows' => $rows,
+                    'sum_columns' => [2, 3, 4],
+                    'total_label' => 'TOTAL PIUTANG',
+                ],
+            ]);
 
             return response()->download($path, 'laporan_piutang_'.now()->format('Ymd').'.xlsx')->deleteFileAfterSend(true);
+        }
+
+        if ($type === 'shifts') {
+            $shifts = Shift::query()
+                ->with(['user:id,name', 'terminal:id,code,name'])
+                ->whereBetween('opened_at', [$from, $to])
+                ->when($terminalId, fn ($q) => $q->where('terminal_id', $terminalId))
+                ->orderBy('opened_at')
+                ->get();
+
+            $rows = $shifts->map(function (Shift $s) {
+                $status = ! $s->closed_at
+                    ? 'Aktif'
+                    : ((int) $s->cash_difference === 0 ? 'Cocok' : 'Selisih');
+
+                return [
+                    $s->id,
+                    $s->terminal ? "{$s->terminal->code} · {$s->terminal->name}" : 'Utama',
+                    $s->user?->name ?? '-',
+                    $s->opened_at?->format('d/m/Y H:i') ?? '-',
+                    $s->closed_at?->format('d/m/Y H:i') ?? 'Aktif',
+                    $s->opening_cash,
+                    $s->expected_cash ?? 0,
+                    $s->closing_cash ?? 0,
+                    $s->cash_difference ?? 0,
+                    $status,
+                    $s->note ?? '-',
+                ];
+            })->all();
+
+            $path = $this->excelService->writeStyledWorkbook([
+                [
+                    'name' => 'Rekap Shift',
+                    'title' => "{$storeName} — REKAP & AUDIT SHIFT KASIR",
+                    'subtitle' => $subtitle,
+                    'headers' => ['ID', 'Terminal', 'Kasir', 'Waktu Buka', 'Waktu Tutup', 'Modal Awal', 'Ekspektasi Kas', 'Fisik Laci', 'Selisih Kas', 'Status', 'Catatan'],
+                    'types' => ['int', 'center', 'text', 'center', 'center', 'currency', 'currency', 'currency', 'currency', 'status', 'text'],
+                    'rows' => $rows,
+                    'sum_columns' => [5, 6, 7, 8],
+                    'total_label' => 'TOTAL',
+                ],
+            ]);
+
+            return response()->download($path, "laporan_shift_{$from->format('Ymd')}_{$to->format('Ymd')}.xlsx")->deleteFileAfterSend(true);
         }
 
         return response()->json(['message' => 'Tipe ekspor laporan tidak didukung.'], 422);
@@ -343,6 +578,9 @@ class ReportController extends Controller
         $grossProfit = $netRevenue - $netCogs;
         $netProfit = $grossProfit - $expenses;
 
+        $grossMarginPct = $netRevenue > 0 ? round(($grossProfit / $netRevenue) * 100, 1) : 0.0;
+        $netMarginPct = $netRevenue > 0 ? round(($netProfit / $netRevenue) * 100, 1) : 0.0;
+
         return [
             'period' => ['from' => $from->toDateString(), 'to' => $to->toDateString()],
             'revenue' => $revenue,
@@ -350,8 +588,10 @@ class ReportController extends Controller
             'net_revenue' => $netRevenue,
             'cogs' => $netCogs,
             'gross_profit' => $grossProfit,
+            'gross_margin_pct' => $grossMarginPct,
             'expenses' => $expenses,
             'net_profit' => $netProfit,
+            'net_margin_pct' => $netMarginPct,
         ];
     }
 

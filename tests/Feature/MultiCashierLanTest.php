@@ -7,9 +7,12 @@ use App\Models\PaymentMethod;
 use App\Models\Product;
 use App\Models\Terminal;
 use App\Models\User;
+use App\Services\ExcelService;
 use Database\Seeders\PosDefaultsSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Laravel\Sanctum\Sanctum;
+use PhpOffice\PhpSpreadsheet\Cell\DataType;
+use PhpOffice\PhpSpreadsheet\IOFactory;
 use Tests\TestCase;
 
 class MultiCashierLanTest extends TestCase
@@ -164,9 +167,47 @@ class MultiCashierLanTest extends TestCase
             ->assertOk()
             ->assertJsonPath('data.0.base_qty_sold', 3);
 
-        // All 6 report Excel exports succeed
-        foreach (['sales', 'profit-loss', 'top-products', 'stock', 'expenses', 'receivables'] as $type) {
-            $this->get("/api/v1/reports/export/{$type}?terminal_id={$k2Id}")->assertOk();
+        $this->getJson("/api/v1/reports/shifts?terminal_id={$k2Id}")
+            ->assertOk()
+            ->assertJsonPath('summary.closed_shifts', 1);
+
+        // All 7 report Excel exports succeed & verify styled workbook structure
+        foreach (['sales', 'profit-loss', 'top-products', 'stock', 'expenses', 'receivables', 'shifts'] as $type) {
+            $res = $this->get("/api/v1/reports/export/{$type}?terminal_id={$k2Id}")->assertOk();
+            $filePath = $res->baseResponse->getFile()->getPathname();
+            $wb = IOFactory::load($filePath);
+
+            $sheet0 = $wb->getSheet(0);
+            $this->assertNotEmpty($sheet0->getCell('A1')->getValue());
+            $this->assertTrue($sheet0->getPageSetup()->getFitToPage());
+
+            if ($type === 'sales') {
+                $this->assertSame(['Rincian Penjualan', 'Ringkasan Terminal', 'Per Metode Bayar'], $wb->getSheetNames());
+                $this->assertStringContainsString('LAPORAN PENJUALAN', (string) $sheet0->getCell('A1')->getValue());
+                // Row 5 = single K2 sale, Row 6 = dynamic =SUM() footer
+                $this->assertSame('=SUM(K5:K5)', $sheet0->getCell('K6')->getValue());
+                $this->assertSame(12000, (int) $sheet0->getCell('K6')->getCalculatedValue());
+                $this->assertSame(ExcelService::FMT_RUPIAH, $sheet0->getStyle('K5')->getNumberFormat()->getFormatCode());
+            } elseif ($type === 'expenses') {
+                $this->assertSame(['Rincian Pengeluaran', 'Per Kategori'], $wb->getSheetNames());
+            } elseif ($type === 'shifts') {
+                $this->assertSame('Cocok', $sheet0->getCell('J5')->getValue());
+            }
+
+            @unlink($filePath);
         }
+
+        // Verify Product Export keeps 13-digit barcodes as explicit strings AND re-imports cleanly
+        $prodExport = $this->get('/api/v1/products/export')->assertOk();
+        $prodFile = $prodExport->baseResponse->getFile()->getPathname();
+        $prodWb = IOFactory::load($prodFile);
+        $prodSheet = $prodWb->getActiveSheet();
+        $this->assertSame(DataType::TYPE_STRING, $prodSheet->getCell('A2')->getDataType());
+        $this->assertSame('8997778889990', $prodSheet->getCell('A2')->getValue());
+
+        $reimport = app(ExcelService::class)->importProducts($prodFile, true);
+        $this->assertSame(0, $reimport['failed_count']);
+        $this->assertSame(1, $reimport['updated']);
+        @unlink($prodFile);
     }
 }
