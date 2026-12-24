@@ -84,7 +84,8 @@ class ShiftController extends Controller
             'note' => ['nullable', 'string', 'max:255'],
         ]);
 
-        $shift = $this->shiftService->currentShift($request->user());
+        $terminalId = $this->resolveTerminalId($request);
+        $shift = $this->shiftService->currentShift($request->user(), $terminalId);
         if (! $shift) {
             return response()->json([
                 'message' => 'Tidak ada shift aktif untuk ditutup.',

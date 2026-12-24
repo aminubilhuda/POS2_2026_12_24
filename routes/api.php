@@ -27,10 +27,10 @@ Route::prefix('v1')->group(function () {
     Route::get('license/status', [LicenseController::class, 'status']);
     Route::post('license/activate', [LicenseController::class, 'activate']);
 
-    Route::post('auth/login', [AuthController::class, 'login']);
+    Route::post('auth/login', [AuthController::class, 'login'])->middleware('throttle:10,1');
 
-    // Authenticated routes
-    Route::middleware('auth:sanctum')->group(function () {
+    // Authenticated routes (enforce active account on every request)
+    Route::middleware(['auth:sanctum', 'user.active'])->group(function () {
         Route::get('auth/me', [AuthController::class, 'me']);
         Route::post('auth/logout', [AuthController::class, 'logout']);
         Route::get('auth/users-quick', [AuthController::class, 'quickUsers']);

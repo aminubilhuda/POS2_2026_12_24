@@ -77,6 +77,11 @@ class UserController extends Controller
         }
         $user->update($updateData);
 
+        // Immediately revoke all active Sanctum tokens when an account is deactivated
+        if (array_key_exists('is_active', $validated) && ! $validated['is_active']) {
+            $user->tokens()->delete();
+        }
+
         if (isset($validated['role'])) {
             $user->syncRoles([$validated['role']]);
         }

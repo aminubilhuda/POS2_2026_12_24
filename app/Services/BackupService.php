@@ -108,11 +108,18 @@ class BackupService
     /**
      * @return array<string, mixed>
      */
-    public function restoreBackup(string $backupPath): array
+    public function restoreBackup(string $backupPath, ?string $allowedDir = null): array
     {
         if (! File::exists($backupPath)) {
             throw new RuntimeException('Berkas backup tidak ditemukan.');
         }
+
+        $baseDir = realpath($allowedDir ?: $this->getBackupDirectory());
+        $resolvedFile = realpath($backupPath);
+        if (! $baseDir || ! $resolvedFile || ! str_starts_with($resolvedFile, rtrim($baseDir, DIRECTORY_SEPARATOR).DIRECTORY_SEPARATOR)) {
+            throw new RuntimeException('Berkas backup harus berada di dalam folder backup yang dikonfigurasi.');
+        }
+        $backupPath = $resolvedFile;
 
         $connection = (string) config('database.default');
 

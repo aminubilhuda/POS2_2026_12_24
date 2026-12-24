@@ -39,8 +39,8 @@ class BackupRestoreTest extends TestCase
             Category::query()->forceDelete();
             $this->assertSame(0, Category::count());
 
-            // Restore backup
-            $backupService->restoreBackup($backup['path']);
+            // Restore backup (explicitly scoped to the test backup directory)
+            $backupService->restoreBackup($backup['path'], $tmpDir.'/backups');
 
             // Data from before mutation is restored!
             $this->assertDatabaseHas('categories', ['name' => 'Kategori Sebelum Backup']);

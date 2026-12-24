@@ -10,6 +10,8 @@ use App\Services\SaleService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\RateLimiter;
+use Illuminate\Validation\ValidationException;
 
 class SaleController extends Controller
 {
@@ -244,6 +246,11 @@ class SaleController extends Controller
 
     public function printReceipt(Request $request, Sale $sale): JsonResponse
     {
+        $user = $request->user();
+        if (! $user->can('sale.refund') && ! $user->can('report.view') && $sale->user_id !== $user->id) {
+            return response()->json(['message' => 'Anda tidak berhak mencetak transaksi ini.'], 403);
+        }
+
         $paperWidth = $request->input('paper_width') ? (int) $request->input('paper_width') : null;
         $printerOverride = $request->input('printer_name') ?: null;
         $data = $this->escPosService->buildReceiptData($sale, $paperWidth);
@@ -294,14 +301,25 @@ class SaleController extends Controller
         }
 
         if (! empty($validated['approver_username']) && ! empty($validated['approver_password'])) {
+            $throttleKey = 'supervisor-override:'.$request->ip().'|'.strtolower((string) $validated['approver_username']);
+            if (RateLimiter::tooManyAttempts($throttleKey, 10)) {
+                throw ValidationException::withMessages([
+                    'approver_password' => ['Terlalu banyak percobaan persetujuan gagal. Coba lagi dalam 1 menit.'],
+                ]);
+            }
+
             $approver = User::query()
                 ->where('username', $validated['approver_username'])
                 ->where('is_active', true)
                 ->first();
 
             if ($approver && Hash::check($validated['approver_password'], $approver->password) && $approver->can('sale.refund')) {
+                RateLimiter::clear($throttleKey);
+
                 return $approver;
             }
+
+            RateLimiter::hit($throttleKey, 60);
         }
 
         return null;

@@ -43,12 +43,13 @@ class ExpenseController extends Controller
             'spent_at' => ['nullable', 'date'],
         ]);
 
-        $shift = $this->shiftService->currentShift($request->user());
+        $terminalId = $request->header('X-Terminal-Id') ? (int) $request->header('X-Terminal-Id') : null;
+        $shift = $this->shiftService->currentShift($request->user(), $terminalId);
 
         $expense = Expense::create([
             'user_id' => $request->user()->id,
             'shift_id' => $shift?->id,
-            'terminal_id' => $shift?->terminal_id ?? ($request->header('X-Terminal-Id') ? (int) $request->header('X-Terminal-Id') : null),
+            'terminal_id' => $shift?->terminal_id ?? $terminalId,
             'amount' => $validated['amount'],
             'category' => $validated['category'] ?? 'Operasional',
             'note' => $validated['note'],

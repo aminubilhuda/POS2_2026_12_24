@@ -60,6 +60,12 @@ class SaleService
             }
 
             $shift->loadMissing('terminal:id,code,name');
+            if ($terminalId && $shift->terminal_id && $shift->terminal_id !== $terminalId) {
+                $openTermName = $shift->terminal ? "{$shift->terminal->code} ({$shift->terminal->name})" : "#{$shift->terminal_id}";
+                throw ValidationException::withMessages([
+                    'terminal_id' => ["Shift aktif Anda tercatat di terminal {$openTermName}. Pilih terminal tersebut atau tutup shift terlebih dahulu."],
+                ]);
+            }
             $terminal = $shift->terminal ?? $this->shiftService->resolveTerminal($terminalId);
             $terminal?->update(['last_seen_at' => now()]);
 
@@ -80,6 +86,7 @@ class SaleService
 
             $totalPaid = 0;
             $creditTotal = 0;
+            $nonCashTotal = 0;
             $resolvedPayments = [];
 
             foreach ($paymentsInput as $idx => $pInput) {
@@ -106,6 +113,10 @@ class SaleService
                     $creditTotal += $amount;
                 }
 
+                if ($method->type !== 'cash') {
+                    $nonCashTotal += $amount;
+                }
+
                 $totalPaid += $amount;
                 $resolvedPayments[] = [
                     'method' => $method,
@@ -120,6 +131,12 @@ class SaleService
             if ($totalPaid < $prepared['total']) {
                 throw ValidationException::withMessages([
                     'payments' => ['Total pembayaran kurang dari total tagihan.'],
+                ]);
+            }
+
+            if ($nonCashTotal > $prepared['total']) {
+                throw ValidationException::withMessages([
+                    'payments' => ['Total pembayaran non-tunai/piutang tidak boleh melebihi total tagihan.'],
                 ]);
             }
 
@@ -336,7 +353,7 @@ class SaleService
     public function returnItems(Sale $sale, User $actor, User $approver, array $payload): SaleReturn
     {
         return DB::transaction(function () use ($sale, $actor, $approver, $payload) {
-            $sale->load(['items.product', 'items.returnItems']);
+            $sale->load(['items.product', 'items.returnItems', 'payments.paymentMethod', 'returns']);
 
             if (! in_array($sale->status, [Sale::STATUS_COMPLETED, Sale::STATUS_PARTIAL_RETURN], true)) {
                 throw ValidationException::withMessages([
@@ -354,8 +371,14 @@ class SaleService
                 ]);
             }
 
+            // Proportional adjustment when original sale had order-level discount or tax
+            $preRoundSaleTotal = max(0, $sale->total - $sale->rounding);
+            $effectiveRatio = ($sale->subtotal > 0 && $preRoundSaleTotal !== $sale->subtotal)
+                ? ($preRoundSaleTotal / $sale->subtotal)
+                : 1.0;
+
             $returnNumber = $this->numberGenerator->next('returns', 'RET');
-            $totalRefund = 0;
+            $grossReturnValue = 0;
             $preparedLines = [];
 
             foreach ($itemsInput as $idx => $line) {
@@ -376,9 +399,8 @@ class SaleService
                     ]);
                 }
 
-                $unitEffectivePrice = (int) round($saleItem->subtotal / max(1, $saleItem->qty));
-                $lineRefund = $unitEffectivePrice * $returnQty;
-                $totalRefund += $lineRefund;
+                $lineRefund = (int) round(($saleItem->subtotal / max(1, $saleItem->qty)) * $returnQty * $effectiveRatio);
+                $grossReturnValue += $lineRefund;
 
                 $preparedLines[] = [
                     'sale_item' => $saleItem,
@@ -387,6 +409,30 @@ class SaleService
                     'restock' => (bool) ($line['restock'] ?? true),
                 ];
             }
+
+            // Deduct unsettled credit receivables first before issuing cash/non-cash refund
+            $creditOffset = 0;
+            $remainingToOffset = $grossReturnValue;
+            foreach ($sale->payments as $sp) {
+                if ($remainingToOffset <= 0) {
+                    break;
+                }
+                if ($sp->paymentMethod?->type === 'credit' && $sp->settled_at === null) {
+                    $unsettled = max(0, $sp->amount - $sp->paid_amount);
+                    $deduct = min($unsettled, $remainingToOffset);
+                    if ($deduct > 0) {
+                        $sp->amount = max($sp->paid_amount, $sp->amount - $deduct);
+                        if ($sp->paid_amount >= $sp->amount) {
+                            $sp->settled_at = now();
+                        }
+                        $sp->save();
+                        $creditOffset += $deduct;
+                        $remainingToOffset -= $deduct;
+                    }
+                }
+            }
+
+            $totalRefund = max(0, $grossReturnValue - $creditOffset);
 
             $returnRecord = SaleReturn::create([
                 'number' => $returnNumber,

@@ -248,7 +248,7 @@
 
             <div class="form-field">
               <label class="form-label">Alamat Server LAN (khusus PC Kasir Client)</label>
-              <input v-model="terminalDraft.serverUrl" class="form-input" placeholder="Kosong = PC ini Server, atau http://192.168.1.10:8000" />
+              <input v-model="terminalDraft.serverUrl" class="form-input" placeholder="Kosong = PC ini Server, atau http://192.168.1.10:18780" />
             </div>
           </div>
           <div class="modal-footer">

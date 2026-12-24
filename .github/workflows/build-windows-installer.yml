@@ -1,0 +1,60 @@
+name: Build Windows Installer (.exe)
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Versi installer (contoh: 1.0.0)'
+        required: true
+        default: '1.0.0'
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Verify Inno Setup 6 (preinstalled on windows-latest)
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y
+          }
+
+      - name: Resolve version
+        id: meta
+        shell: pwsh
+        run: |
+          $ver = "${{ github.event.inputs.version }}"
+          if (-not $ver) {
+            $ref = "${{ github.ref_name }}"
+            $ver = $ref -replace '^v', ''
+          }
+          if (-not $ver) { $ver = "1.0.0" }
+          echo "version=$ver" >> $env:GITHUB_OUTPUT
+
+      - name: Build Windows Installer (.exe) & Portable ZIP
+        shell: pwsh
+        env:
+          POS_LICENSE_PUBLIC_KEY: ${{ secrets.POS_LICENSE_PUBLIC_KEY }}
+        run: |
+          .\installer-windows\build-windows.ps1 -Version "${{ steps.meta.outputs.version }}" -CreatePortableZip
+
+      - name: Upload Windows Installer Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TokoKu-POS-Windows-Installer-v${{ steps.meta.outputs.version }}
+          path: |
+            installer-windows/dist/*.exe
+            installer-windows/dist/*.zip
+          retention-days: 30

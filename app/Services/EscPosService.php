@@ -6,6 +6,7 @@ use App\Models\Sale;
 use App\Models\Setting;
 use App\Models\Shift;
 use RuntimeException;
+use Symfony\Component\HttpFoundation\IpUtils;
 
 class EscPosService
 {
@@ -165,7 +166,26 @@ class EscPosService
         }
 
         if (str_starts_with($printer, 'tcp://')) {
-            $fp = @stream_socket_client($printer, $errno, $errstr, 3);
+            $parts = parse_url($printer);
+            $host = (string) ($parts['host'] ?? '');
+            $port = (int) ($parts['port'] ?? 0);
+            $allowedCidrs = (array) config('pos.allowed_cidrs', [
+                '127.0.0.1/32',
+                '::1/128',
+                '10.0.0.0/8',
+                '172.16.0.0/12',
+                '192.168.0.0/16',
+            ]);
+
+            if ($host === '' || $port < 1 || $port > 65535) {
+                throw new RuntimeException('Format alamat printer TCP tidak valid (contoh: tcp://192.168.1.50:9100).');
+            }
+
+            if ($host !== 'localhost' && (! filter_var($host, FILTER_VALIDATE_IP) || ! IpUtils::checkIp($host, $allowedCidrs))) {
+                throw new RuntimeException('Printer TCP hanya diizinkan pada alamat IP jaringan LAN lokal.');
+            }
+
+            $fp = @stream_socket_client("tcp://{$host}:{$port}", $errno, $errstr, 3);
             if (! $fp) {
                 throw new RuntimeException("Printer jaringan tidak tersambung ({$errstr}).");
             }
@@ -176,12 +196,19 @@ class EscPosService
         }
 
         if (str_starts_with($printer, 'file://')) {
+            if (! app()->runningUnitTests()) {
+                throw new RuntimeException('Skema file:// tidak diizinkan untuk keamanan printer. Gunakan nama printer lokal atau tcp://IP_LAN:9100.');
+            }
             $path = substr($printer, 7);
             if (@file_put_contents($path, $rawBytes) === false) {
                 throw new RuntimeException("Gagal menulis ke printer file ({$path}).");
             }
 
             return;
+        }
+
+        if (str_contains($printer, '..') || str_contains($printer, "\0")) {
+            throw new RuntimeException('Nama/path printer tidak valid.');
         }
 
         // On Windows, if user selected a local printer name without path prefix, target \\localhost\PrinterName

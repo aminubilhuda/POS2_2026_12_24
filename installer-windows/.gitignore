@@ -1,0 +1,6 @@
+# Generated build staging, downloaded PHP runtime, and compiled installers
+/build/
+/cache/
+/dist/
+*.exe
+*.zip

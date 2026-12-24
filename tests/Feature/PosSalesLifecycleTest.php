@@ -98,7 +98,8 @@ class PosSalesLifecycleTest extends TestCase
             'items' => [['sale_item_id' => $pcsSaleItemId, 'qty' => 1, 'restock' => true]],
         ])->assertStatus(403);
 
-        // Partial return with Owner supervisor approval succeeds! Refund Rp 6.000 cash
+        // Partial return with Owner supervisor approval succeeds!
+        // Proportional refund after Rp 2.000 order discount (6000 * 140000 / 142000 = Rp 5.915)
         $retRes = $this->postJson("/api/v1/sales/{$saleId}/return", [
             'reason' => 'Salah ambil varian',
             'refund_method' => 'cash',
@@ -107,7 +108,7 @@ class PosSalesLifecycleTest extends TestCase
             'items' => [['sale_item_id' => $pcsSaleItemId, 'qty' => 1, 'restock' => true]],
         ])->assertOk();
 
-        $this->assertSame(6000, $retRes->json('data.refund_amount'));
+        $this->assertSame(5915, $retRes->json('data.refund_amount'));
         // Stock restored: 74 + 1 = 75
         $this->assertSame(75, $product->fresh()->stock);
         // Original sale not deleted, status updated to partial_return
@@ -134,15 +135,15 @@ class PosSalesLifecycleTest extends TestCase
         // 6. Close shift & verify cash drawer reconciliation:
         // Opening: 500.000
         // Sale 1 net cash: +40.000
-        // Sale 1 partial cash return: -6.000
+        // Sale 1 partial cash return (proportional): -5.915
         // Sale 2 net cash (+12.000) & Sale 2 void cash refund (-12.000): net 0
-        // Expected cash = 500.000 + 40.000 - 6.000 = 534.000
+        // Expected cash = 500.000 + 40.000 - 5.915 = 534.085
         $closeRes = $this->postJson('/api/v1/shifts/close', [
-            'closing_cash' => 534000,
+            'closing_cash' => 534085,
             'note' => 'Tutup shift sore',
         ])->assertOk();
 
-        $this->assertSame(534000, $closeRes->json('summary.expected_cash'));
+        $this->assertSame(534085, $closeRes->json('summary.expected_cash'));
         $this->assertSame(0, $closeRes->json('shift.cash_difference'));
     }
 }

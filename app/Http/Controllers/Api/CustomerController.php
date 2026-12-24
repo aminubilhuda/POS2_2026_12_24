@@ -147,6 +147,12 @@ class CustomerController extends Controller
                 ]);
             }
 
+            if (in_array($locked->sale?->status, [Sale::STATUS_VOID, Sale::STATUS_HELD], true)) {
+                throw ValidationException::withMessages([
+                    'sale_payment' => ['Piutang dari transaksi void atau ditahan tidak dapat dibayar.'],
+                ]);
+            }
+
             if ($locked->settled_at !== null) {
                 throw ValidationException::withMessages([
                     'sale_payment' => ['Piutang ini sudah lunas.'],
@@ -167,12 +173,14 @@ class CustomerController extends Controller
                 ]);
             }
 
-            $shift = $this->shiftService->currentShift($request->user());
+            $terminalId = $request->header('X-Terminal-Id') ? (int) $request->header('X-Terminal-Id') : null;
+            $shift = $this->shiftService->currentShift($request->user(), $terminalId);
 
             $payment = ReceivablePayment::create([
                 'sale_payment_id' => $locked->id,
                 'customer_id' => $locked->sale->customer_id,
                 'shift_id' => $shift?->id,
+                'terminal_id' => $shift?->terminal_id ?? $terminalId,
                 'user_id' => $request->user()->id,
                 'payment_method_id' => $method->id,
                 'amount' => $validated['amount'],
