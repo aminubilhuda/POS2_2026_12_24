@@ -22,10 +22,14 @@ class ShiftController extends Controller
     public function index(Request $request): JsonResponse
     {
         $perPage = min(max(1, (int) $request->query('per_page', 50)), (int) config('pos.max_per_page', 50));
-        $query = Shift::query()->with('user:id,name,username')->latest('opened_at');
+        $query = Shift::query()->with(['user:id,name,username', 'terminal:id,code,name'])->latest('opened_at');
 
         if (! $request->user()->can('report.view') && ! $request->user()->can('sale.refund')) {
             $query->where('user_id', $request->user()->id);
+        }
+
+        if ($terminalId = $request->query('terminal_id')) {
+            $query->where('terminal_id', $terminalId);
         }
 
         return response()->json($query->paginate($perPage));
@@ -33,7 +37,8 @@ class ShiftController extends Controller
 
     public function current(Request $request): JsonResponse
     {
-        $shift = $this->shiftService->currentShift($request->user());
+        $terminalId = $this->resolveTerminalId($request);
+        $shift = $this->shiftService->currentShift($request->user(), $terminalId);
 
         if (! $shift) {
             return response()->json([
@@ -43,7 +48,7 @@ class ShiftController extends Controller
         }
 
         return response()->json([
-            'shift' => $shift->load('user:id,name,username'),
+            'shift' => $shift->load(['user:id,name,username', 'terminal:id,code,name']),
             'summary' => $this->shiftService->summarizeShift($shift),
         ]);
     }
@@ -52,18 +57,22 @@ class ShiftController extends Controller
     {
         $validated = $request->validate([
             'opening_cash' => ['required', 'integer', 'min:0'],
+            'terminal_id' => ['nullable', 'integer', 'exists:terminals,id'],
             'note' => ['nullable', 'string', 'max:255'],
         ]);
+
+        $terminalId = $validated['terminal_id'] ?? $this->resolveTerminalId($request);
 
         $shift = $this->shiftService->openShift(
             $request->user(),
             $validated['opening_cash'],
-            $validated['note'] ?? null
+            $validated['note'] ?? null,
+            $terminalId
         );
 
         return response()->json([
             'message' => 'Shift berhasil dibuka.',
-            'shift' => $shift->load('user:id,name,username'),
+            'shift' => $shift->load(['user:id,name,username', 'terminal:id,code,name']),
             'summary' => $this->shiftService->summarizeShift($shift),
         ], 201);
     }
@@ -121,8 +130,10 @@ class ShiftController extends Controller
         $summary = $this->shiftService->summarizeShift($shift);
         $report = $this->escPosService->buildShiftReportData($shift, $summary);
 
+        $printerOverride = $request->input('printer_name') ?: null;
+
         try {
-            $this->escPosService->sendRawToPrinter(base64_decode($report['escpos_base64']));
+            $this->escPosService->sendRawToPrinter(base64_decode($report['escpos_base64']), $printerOverride);
         } catch (\Throwable $e) {
             return response()->json([
                 'message' => $e->getMessage(),
@@ -134,5 +145,12 @@ class ShiftController extends Controller
             'message' => 'Laporan tutup shift dikirim ke printer.',
             'z_report' => $report,
         ]);
+    }
+
+    private function resolveTerminalId(Request $request): ?int
+    {
+        $val = $request->header('X-Terminal-Id') ?: $request->query('terminal_id');
+
+        return $val ? (int) $val : null;
     }
 }

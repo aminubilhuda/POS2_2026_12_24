@@ -1,4 +1,7 @@
-const API_BASE = '/api/v1';
+function getApiBase() {
+  const customServer = (localStorage.getItem('pos_server_url') || '').trim().replace(/\/+$/, '');
+  return customServer ? `${customServer}/api/v1` : '/api/v1';
+}
 
 export class ApiError extends Error {
   constructor(message, status, errors = null, data = null) {
@@ -31,6 +34,11 @@ async function request(method, path, body = null, options = {}) {
     headers.Authorization = `Bearer ${token}`;
   }
 
+  const terminalId = localStorage.getItem('pos_terminal_id');
+  if (terminalId) {
+    headers['X-Terminal-Id'] = terminalId;
+  }
+
   let fetchBody = undefined;
   if (body instanceof FormData) {
     fetchBody = body;
@@ -39,7 +47,7 @@ async function request(method, path, body = null, options = {}) {
     fetchBody = JSON.stringify(body);
   }
 
-  const res = await fetch(`${API_BASE}${path}`, {
+  const res = await fetch(`${getApiBase()}${path}`, {
     method,
     headers,
     body: fetchBody,

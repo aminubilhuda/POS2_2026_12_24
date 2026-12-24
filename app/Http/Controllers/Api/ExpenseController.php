@@ -48,6 +48,7 @@ class ExpenseController extends Controller
         $expense = Expense::create([
             'user_id' => $request->user()->id,
             'shift_id' => $shift?->id,
+            'terminal_id' => $shift?->terminal_id ?? ($request->header('X-Terminal-Id') ? (int) $request->header('X-Terminal-Id') : null),
             'amount' => $validated['amount'],
             'category' => $validated['category'] ?? 'Operasional',
             'note' => $validated['note'],

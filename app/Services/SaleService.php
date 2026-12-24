@@ -51,12 +51,17 @@ class SaleService
     public function createSale(User $user, array $payload): Sale
     {
         return DB::transaction(function () use ($user, $payload) {
-            $shift = $this->shiftService->currentShift($user);
+            $terminalId = ! empty($payload['terminal_id']) ? (int) $payload['terminal_id'] : null;
+            $shift = $this->shiftService->currentShift($user, $terminalId);
             if (! $shift) {
                 throw ValidationException::withMessages([
                     'shift' => ['Shift harus dibuka terlebih dahulu sebelum melakukan transaksi.'],
                 ]);
             }
+
+            $shift->loadMissing('terminal:id,code,name');
+            $terminal = $shift->terminal ?? $this->shiftService->resolveTerminal($terminalId);
+            $terminal?->update(['last_seen_at' => now()]);
 
             $prepared = $this->prepareItemsAndTotals($payload, validateStock: true);
 
@@ -141,11 +146,12 @@ class SaleService
                 }
             }
 
-            $saleNumber = $this->numberGenerator->next('sales', 'TRX');
+            $saleNumber = $this->numberGenerator->next('sales', 'TRX', 'number', $terminal?->code);
 
             $sale = Sale::create([
                 'number' => $saleNumber,
                 'shift_id' => $shift->id,
+                'terminal_id' => $terminal?->id,
                 'user_id' => $user->id,
                 'customer_id' => $customer?->id,
                 'subtotal' => $prepared['subtotal'],
@@ -198,7 +204,7 @@ class SaleService
                 ]);
             }
 
-            return $sale->load(['items.product', 'payments.paymentMethod', 'customer', 'user']);
+            return $sale->load(['items.product', 'payments.paymentMethod', 'customer', 'user', 'terminal']);
         });
     }
 
@@ -208,12 +214,15 @@ class SaleService
     public function holdSale(User $user, array $payload): Sale
     {
         return DB::transaction(function () use ($user, $payload) {
-            $shift = $this->shiftService->currentShift($user);
+            $terminalId = ! empty($payload['terminal_id']) ? (int) $payload['terminal_id'] : null;
+            $shift = $this->shiftService->currentShift($user, $terminalId);
+            $terminal = $shift?->terminal ?? $this->shiftService->resolveTerminal($terminalId);
             $prepared = $this->prepareItemsAndTotals($payload, validateStock: false);
 
             $sale = Sale::create([
-                'number' => $this->numberGenerator->next('sales', 'HLD'),
+                'number' => $this->numberGenerator->next('sales', 'HLD', 'number', $terminal?->code),
                 'shift_id' => $shift?->id,
+                'terminal_id' => $terminal?->id,
                 'user_id' => $user->id,
                 'customer_id' => $payload['customer_id'] ?? null,
                 'subtotal' => $prepared['subtotal'],
@@ -276,6 +285,7 @@ class SaleService
                 'number' => $this->numberGenerator->next('returns', 'VOID'),
                 'sale_id' => $sale->id,
                 'shift_id' => $shift?->id ?? $sale->shift_id,
+                'terminal_id' => $shift?->terminal_id ?? $sale->terminal_id,
                 'user_id' => $actor->id,
                 'approved_by' => $approver->id,
                 'type' => 'void',
@@ -382,6 +392,7 @@ class SaleService
                 'number' => $returnNumber,
                 'sale_id' => $sale->id,
                 'shift_id' => $shift?->id ?? $sale->shift_id,
+                'terminal_id' => $shift?->terminal_id ?? $sale->terminal_id,
                 'user_id' => $actor->id,
                 'approved_by' => $approver->id,
                 'type' => 'return',

@@ -31,7 +31,7 @@ function base64UrlDecode(string $input): string|false
     return base64_decode(strtr($input, '-_', '+/'), true);
 }
 
-$opts = getopt('', ['device:', 'customer:', 'edition::', 'expires::', 'note::', 'verify::']);
+$opts = getopt('', ['device:', 'customer:', 'edition::', 'terminals::', 'expires::', 'note::', 'verify::']);
 $dir = __DIR__;
 $privPath = $dir.'/private.key';
 $pubPath = $dir.'/public.key';
@@ -85,6 +85,7 @@ if ($secretKey === false || strlen($secretKey) !== SODIUM_CRYPTO_SIGN_SECRETKEYB
 $deviceId = strtoupper(trim((string) $opts['device']));
 $customer = trim((string) $opts['customer']);
 $edition = trim((string) ($opts['edition'] ?? 'v1'));
+$maxTerminals = max(1, (int) ($opts['terminals'] ?? 1));
 $expires = isset($opts['expires']) && trim((string) $opts['expires']) !== '' ? trim((string) $opts['expires']) : null;
 $note = isset($opts['note']) ? trim((string) $opts['note']) : null;
 
@@ -97,6 +98,7 @@ $payload = [
     'device_id' => $deviceId,
     'customer' => $customer,
     'edition' => $edition,
+    'max_terminals' => $maxTerminals,
     'issued_at' => date('Y-m-d'),
     'expires_at' => $expires,
 ];

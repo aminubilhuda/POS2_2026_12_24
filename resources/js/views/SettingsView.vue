@@ -75,6 +75,56 @@
         </div>
       </div>
 
+      <!-- TERMINAL / MULTI-KASIR -->
+      <div v-else-if="tab === 'terminals'" class="card">
+        <div class="card" style="background:var(--surface);margin-bottom:14px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+          <div>
+            <div class="fw-800">
+              Kuota Lisensi Terminal: {{ terminalQuota.active_count }} / {{ terminalQuota.max_terminals }} aktif
+            </div>
+            <div class="t-caption">
+              Mode Jaringan: <strong>{{ terminalNetwork.allow_lan ? 'Multi-Kasir LAN Aktif' : 'Lokal 1 PC (aktifkan POS_ALLOW_LAN=true di .env untuk LAN)' }}</strong> · Database: <strong>{{ terminalNetwork.db_driver }}</strong>
+            </div>
+          </div>
+          <span class="status-pill" :class="terminalNetwork.db_driver === 'sqlite' ? 'status-warn' : 'status-ok'">
+            {{ terminalNetwork.db_driver === 'sqlite' ? 'SQLite (disarankan MariaDB untuk >1 PC)' : 'Siap Multi-Kasir LAN' }}
+          </span>
+        </div>
+
+        <form class="grid-3" style="margin-bottom:14px;align-items:end;" @submit.prevent="createTerminal">
+          <div class="form-field">
+            <label class="form-label">Kode Terminal *</label>
+            <input v-model="newTerminal.code" class="form-input" placeholder="K2 / K3" required maxlength="16" style="text-transform:uppercase;" />
+          </div>
+          <div class="form-field">
+            <label class="form-label">Nama Terminal *</label>
+            <input v-model="newTerminal.name" class="form-input" placeholder="Kasir 2 (Pintu Utara)" required />
+          </div>
+          <button type="submit" class="btn-pill btn-primary">+ Tambah Terminal</button>
+        </form>
+
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Kode</th><th>Nama Terminal</th><th>Status</th><th>Koneksi</th><th>Shift Aktif</th><th>Aksi</th></tr></thead>
+            <tbody>
+              <tr v-for="t in terminalsList" :key="t.id">
+                <td class="fw-800 tabular">{{ t.code }}</td>
+                <td class="fw-600">{{ t.name }}</td>
+                <td><span class="status-pill" :class="t.is_active ? 'status-ok' : 'status-danger'">{{ t.is_active ? 'Aktif' : 'Nonaktif' }}</span></td>
+                <td><span class="status-pill" :class="t.is_online ? 'status-ok' : 'status-warn'">{{ t.is_online ? 'Online' : 'Idle' }}</span></td>
+                <td>{{ t.active_shift ? t.active_shift.cashier_name : '—' }}</td>
+                <td style="display:flex;gap:10px;">
+                  <button type="button" class="t-caption fw-800" style="color:var(--primary-text);" @click="toggleTerminal(t)">
+                    {{ t.is_active ? 'Nonaktifkan' : 'Aktifkan' }}
+                  </button>
+                  <button type="button" class="t-caption fw-800" style="color:var(--danger);" @click="deleteTerminal(t)">Hapus</button>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
       <!-- PEMBAYARAN -->
       <div v-else-if="tab === 'payments'" class="card">
         <div class="table-wrap">
@@ -222,13 +272,16 @@ import AppLayout from '../components/AppLayout.vue';
 import { api } from '../lib/api';
 import { formatDateTime } from '../lib/format';
 import { useAuthStore } from '../stores/auth';
+import { useTerminalStore } from '../stores/terminal';
 import { useToastStore } from '../stores/toast';
 
 const auth = useAuthStore();
+const terminalStore = useTerminalStore();
 const toast = useToastStore();
 
 const TABS = [
   { id: 'store', label: 'Toko & Pajak' },
+  { id: 'terminals', label: 'Terminal / Kasir' },
   { id: 'users', label: 'User & Role' },
   { id: 'payments', label: 'Pembayaran' },
   { id: 'printer', label: 'Struk & Printer' },
@@ -247,6 +300,50 @@ const transferReceipt = ref('');
 const detectedPrinters = ref([]);
 const scanningPrinters = ref(false);
 const newUser = reactive({ name: '', username: '', password: '', role: 'Kasir' });
+const terminalsList = ref([]);
+const terminalQuota = reactive({ active_count: 1, max_terminals: 3 });
+const terminalNetwork = reactive({ allow_lan: false, db_driver: 'sqlite' });
+const newTerminal = reactive({ code: '', name: '' });
+
+async function loadTerminals() {
+  const res = await api.get('/terminals');
+  terminalsList.value = res.data || [];
+  if (res.quota) Object.assign(terminalQuota, res.quota);
+  if (res.network) Object.assign(terminalNetwork, res.network);
+}
+
+async function createTerminal() {
+  try {
+    await api.post('/terminals', { code: newTerminal.code.trim().toUpperCase(), name: newTerminal.name.trim() });
+    newTerminal.code = '';
+    newTerminal.name = '';
+    toast.success('Terminal kasir ditambahkan.');
+    await loadTerminals();
+  } catch (e) {
+    toast.error(e.message);
+  }
+}
+
+async function toggleTerminal(t) {
+  try {
+    await api.put(`/terminals/${t.id}`, { is_active: !t.is_active });
+    toast.info('Status terminal diperbarui.');
+    await loadTerminals();
+  } catch (e) {
+    toast.error(e.message);
+  }
+}
+
+async function deleteTerminal(t) {
+  if (!window.confirm(`Hapus terminal "${t.name}"?`)) return;
+  try {
+    await api.del(`/terminals/${t.id}`);
+    toast.info('Terminal dihapus.');
+    await loadTerminals();
+  } catch (e) {
+    toast.error(e.message);
+  }
+}
 
 async function loadAll() {
   const [setRes, userRes, pmRes, bkpRes, licRes] = await Promise.all([
@@ -255,6 +352,7 @@ async function loadAll() {
     api.get('/payment-methods'),
     api.get('/backups'),
     api.get('/license/status'),
+    loadTerminals(),
   ]);
   Object.assign(settings, setRes.data || {});
   users.value = userRes.data || [];
@@ -378,7 +476,7 @@ async function activateLicense() {
   try {
     const res = await api.post('/license/activate', { activation_code: activationCode.value.trim() });
     license.value = res.license;
-    await auth.refreshLicense();
+    await Promise.all([auth.refreshLicense(), loadTerminals(), terminalStore.loadTerminals()]);
     toast.success('Lisensi aktif!');
   } catch (e) {
     toast.error(e.message);
@@ -391,6 +489,7 @@ async function transferLicense() {
     const res = await api.post('/license/transfer', {});
     transferReceipt.value = res.transfer.transfer_receipt;
     license.value = await auth.refreshLicense();
+    await Promise.all([loadTerminals(), terminalStore.loadTerminals()]);
     toast.info('Lisensi dilepas untuk pindah perangkat.');
   } catch (e) {
     toast.error(e.message);

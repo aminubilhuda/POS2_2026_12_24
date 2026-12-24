@@ -10,6 +10,7 @@ class Shift extends Model
 {
     protected $fillable = [
         'user_id',
+        'terminal_id',
         'opening_cash',
         'closing_cash',
         'expected_cash',
@@ -34,6 +35,11 @@ class Shift extends Model
     public function user(): BelongsTo
     {
         return $this->belongsTo(User::class);
+    }
+
+    public function terminal(): BelongsTo
+    {
+        return $this->belongsTo(Terminal::class)->withTrashed();
     }
 
     public function sales(): HasMany

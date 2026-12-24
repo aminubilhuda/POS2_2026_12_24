@@ -17,6 +17,7 @@ class Sale extends Model
     protected $fillable = [
         'number',
         'shift_id',
+        'terminal_id',
         'user_id',
         'customer_id',
         'subtotal',
@@ -50,6 +51,11 @@ class Sale extends Model
     public function shift(): BelongsTo
     {
         return $this->belongsTo(Shift::class);
+    }
+
+    public function terminal(): BelongsTo
+    {
+        return $this->belongsTo(Terminal::class)->withTrashed();
     }
 
     public function user(): BelongsTo

@@ -15,7 +15,7 @@
         </div>
         <div class="brand-text" style="min-width:0;flex:1;">
           <div class="brand-name">{{ auth.storeName }}</div>
-          <div class="brand-sub">POS Desktop</div>
+          <div class="brand-sub">POS Multi-Kasir</div>
         </div>
         <button
           v-if="mobileMenuOpen"
@@ -50,11 +50,15 @@
         <div style="display:flex;align-items:center;gap:8px;">
           <span class="nav-dot on"></span>
           <div class="sidebar-footer-text" style="line-height:1.25;">
-            <div class="fw-800" style="font-size:12px;color:var(--primary-active-text);">Mode Offline Lokal</div>
-            <div v-if="auth.license?.status === 'demo'" class="t-caption">
-              Demo: sisa {{ auth.license.demo_days_remaining }} hari
+            <div class="fw-800" style="font-size:12px;color:var(--primary-active-text);">
+              {{ terminal.network.allow_lan ? 'Mode Multi-Kasir LAN' : 'Mode Offline Lokal' }}
             </div>
-            <div v-else class="t-caption">Lisensi aktif</div>
+            <div v-if="auth.license?.status === 'demo'" class="t-caption">
+              Demo: sisa {{ auth.license.demo_days_remaining }} hari ({{ terminal.quota.active_count }}/{{ terminal.quota.max_terminals }} kasir)
+            </div>
+            <div v-else class="t-caption">
+              Lisensi aktif ({{ terminal.quota.active_count }}/{{ terminal.quota.max_terminals }} kasir)
+            </div>
           </div>
         </div>
       </div>
@@ -77,7 +81,6 @@
             </svg>
           </button>
 
-          <!-- Custom left slot (e.g. Kasir Search Bar), or default Breadcrumb -->
           <slot name="navbar-left">
             <div class="nav-breadcrumb">
               <span class="nav-crumb-group">{{ route.meta?.group || 'POS' }}</span>
@@ -100,6 +103,17 @@
             </svg>
             <span class="nav-hide-phone">Buka Kasir</span>
           </RouterLink>
+
+          <button
+            v-if="terminal.currentTerminal"
+            type="button"
+            class="nav-status-pill"
+            :title="`Terminal: ${terminal.currentTerminal.code} · ${terminal.currentTerminal.name} (Klik untuk ganti)`"
+            @click="openTerminalModal"
+          >
+            <span style="color:var(--primary-text);font-weight:800;">{{ terminal.currentTerminal.code }}</span>
+            <span class="nav-hide-phone nav-terminal-name">{{ terminal.currentTerminal.name }}</span>
+          </button>
 
           <button
             v-if="auth.can('sale.create')"
@@ -147,7 +161,7 @@
 
     <slot name="order-panel" />
 
-    <!-- GLOBAL SHIFT MODAL (accessible from navbar on any page) -->
+    <!-- GLOBAL SHIFT MODAL -->
     <ShiftModal
       :open="shiftModalOpen"
       :shift="pos.shift"
@@ -156,7 +170,7 @@
       @updated="onShiftUpdated"
     />
 
-    <!-- QUICK SWITCH USER MODAL (1-PC fast cashier swap) -->
+    <!-- QUICK SWITCH USER MODAL -->
     <div v-if="switchModalOpen" class="modal-backdrop" role="dialog" aria-modal="true" @click.self="switchModalOpen = false">
       <div class="modal modal-sm">
         <div class="modal-header">
@@ -196,17 +210,66 @@
         </form>
       </div>
     </div>
+
+    <!-- TERMINAL & LOCAL PC CONFIG MODAL -->
+    <div v-if="terminalModalOpen" class="modal-backdrop" role="dialog" aria-modal="true" @click.self="terminalModalOpen = false">
+      <div class="modal modal-sm">
+        <div class="modal-header">
+          <div>
+            <div class="t-title">Terminal &amp; Konfigurasi PC Ini</div>
+            <div class="t-caption">Tersimpan lokal khusus di komputer kasir ini (tiap PC bisa beda printer &amp; terminal).</div>
+          </div>
+          <button type="button" class="modal-close" aria-label="Tutup" @click="terminalModalOpen = false">&times;</button>
+        </div>
+        <form @submit.prevent="saveTerminalConfig">
+          <div class="modal-body">
+            <div class="form-field">
+              <label class="form-label">Pilih Terminal Kasir</label>
+              <select v-model="terminalDraft.terminalId" class="form-select">
+                <option v-for="t in terminal.activeTerminals" :key="t.id" :value="t.id">
+                  {{ t.code }} · {{ t.name }}{{ t.active_shift ? ` (Shift: ${t.active_shift.cashier_name})` : '' }}
+                </option>
+              </select>
+            </div>
+
+            <div class="form-field">
+              <label class="form-label">Printer Lokal PC Ini (opsional)</label>
+              <input v-model="terminalDraft.localPrinterName" class="form-input" placeholder="Kosong = ikut server, atau \\localhost\POS-80" />
+            </div>
+
+            <div class="form-field">
+              <label class="form-label">Lebar Kertas Printer Lokal</label>
+              <select v-model="terminalDraft.localPaperWidth" class="form-select">
+                <option value="">Ikut Pengaturan Server</option>
+                <option value="58">58 mm</option>
+                <option value="80">80 mm</option>
+              </select>
+            </div>
+
+            <div class="form-field">
+              <label class="form-label">Alamat Server LAN (khusus PC Kasir Client)</label>
+              <input v-model="terminalDraft.serverUrl" class="form-input" placeholder="Kosong = PC ini Server, atau http://192.168.1.10:8000" />
+            </div>
+          </div>
+          <div class="modal-footer">
+            <button type="button" class="btn-pill btn-outline" @click="terminalModalOpen = false">Batal</button>
+            <button type="submit" class="btn-pill btn-primary">Simpan untuk PC Ini</button>
+          </div>
+        </form>
+      </div>
+    </div>
   </div>
 </template>
 
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import ShiftModal from './ShiftModal.vue';
 import { api } from '../lib/api';
 import { initials } from '../lib/format';
 import { useAuthStore } from '../stores/auth';
 import { usePosStore } from '../stores/pos';
+import { useTerminalStore } from '../stores/terminal';
 import { useToastStore } from '../stores/toast';
 
 defineProps({
@@ -217,6 +280,7 @@ const emit = defineEmits(['shift-updated']);
 
 const auth = useAuthStore();
 const pos = usePosStore();
+const terminal = useTerminalStore();
 const toast = useToastStore();
 const route = useRoute();
 const router = useRouter();
@@ -224,6 +288,8 @@ const router = useRouter();
 const sidebarCollapsed = ref(localStorage.getItem('pos_sidebar_collapsed') === '1');
 const mobileMenuOpen = ref(false);
 const shiftModalOpen = ref(false);
+const terminalModalOpen = ref(false);
+const terminalDraft = reactive({ terminalId: null, localPrinterName: '', localPaperWidth: '', serverUrl: '' });
 const switchModalOpen = ref(false);
 const quickUsers = ref([]);
 const switchUsername = ref('');
@@ -319,7 +385,7 @@ async function openShiftModal() {
 }
 
 async function onShiftUpdated() {
-  await fetchShiftSilent();
+  await Promise.all([fetchShiftSilent(), terminal.loadTerminals().catch(() => {})]);
   emit('shift-updated');
 }
 
@@ -357,10 +423,44 @@ async function submitSwitchUser() {
   }
 }
 
+async function openTerminalModal() {
+  try {
+    await terminal.loadTerminals();
+  } catch {
+    // ignore
+  }
+  terminalDraft.terminalId = terminal.currentTerminal?.id || null;
+  terminalDraft.localPrinterName = terminal.localPrinterName;
+  terminalDraft.localPaperWidth = terminal.localPaperWidth;
+  terminalDraft.serverUrl = terminal.serverUrl;
+  terminalModalOpen.value = true;
+}
+
+async function saveTerminalConfig() {
+  const serverChanged = terminalDraft.serverUrl.trim().replace(/\/+$/, '') !== terminal.serverUrl;
+  terminal.selectTerminal(terminalDraft.terminalId);
+  terminal.saveLocalMachineConfig(terminalDraft);
+  terminalModalOpen.value = false;
+  toast.success('Konfigurasi terminal PC ini disimpan.');
+  if (serverChanged) {
+    window.location.reload();
+    return;
+  }
+  await fetchShiftSilent();
+  emit('shift-updated');
+}
+
 async function onLogout() {
   await auth.logout();
   router.push('/login');
 }
 
-onMounted(fetchShiftSilent);
+onMounted(async () => {
+  try {
+    await terminal.loadTerminals();
+  } catch {
+    // ignore
+  }
+  await fetchShiftSilent();
+});
 </script>

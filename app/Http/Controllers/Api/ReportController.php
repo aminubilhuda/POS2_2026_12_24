@@ -8,7 +8,6 @@ use App\Models\Product;
 use App\Models\Sale;
 use App\Models\SaleItem;
 use App\Models\SalePayment;
-use App\Models\SaleReturn;
 use App\Services\ExcelService;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
@@ -22,15 +21,22 @@ class ReportController extends Controller
     public function sales(Request $request): JsonResponse
     {
         [$from, $to] = $this->dateRange($request);
+        $terminalId = $request->query('terminal_id');
 
-        $sales = Sale::query()
-            ->with(['payments.paymentMethod'])
+        $query = Sale::query()
+            ->with(['payments.paymentMethod', 'terminal:id,code,name'])
             ->whereBetween('completed_at', [$from, $to])
-            ->whereNotIn('status', [Sale::STATUS_HELD, Sale::STATUS_VOID])
-            ->get();
+            ->whereNotIn('status', [Sale::STATUS_HELD, Sale::STATUS_VOID]);
+
+        if ($terminalId) {
+            $query->where('terminal_id', $terminalId);
+        }
+
+        $sales = $query->get();
 
         $daily = [];
         $byMethod = [];
+        $byTerminal = [];
 
         foreach ($sales as $sale) {
             $day = $sale->completed_at?->toDateString() ?? $sale->created_at->toDateString();
@@ -42,6 +48,13 @@ class ReportController extends Controller
             $daily[$day]['discount'] += $sale->discount;
             $daily[$day]['tax'] += $sale->tax;
             $daily[$day]['total'] += $sale->total;
+
+            $tKey = $sale->terminal ? "{$sale->terminal->code} · {$sale->terminal->name}" : 'Utama';
+            if (! isset($byTerminal[$tKey])) {
+                $byTerminal[$tKey] = ['terminal' => $tKey, 'transactions' => 0, 'total' => 0];
+            }
+            $byTerminal[$tKey]['transactions']++;
+            $byTerminal[$tKey]['total'] += $sale->total;
 
             $changeRem = $sale->change_amount;
             foreach ($sale->payments as $p) {
@@ -73,57 +86,14 @@ class ReportController extends Controller
                 'net_sales' => (int) $sales->sum('total'),
             ],
             'by_payment_method' => array_values($byMethod),
+            'by_terminal' => array_values($byTerminal),
             'daily' => array_values($daily),
         ]);
     }
 
     public function profitLoss(Request $request): JsonResponse
     {
-        [$from, $to] = $this->dateRange($request);
-
-        $sales = Sale::query()
-            ->with(['items.returnItems'])
-            ->whereBetween('completed_at', [$from, $to])
-            ->whereNotIn('status', [Sale::STATUS_HELD, Sale::STATUS_VOID])
-            ->get();
-
-        $revenue = 0;
-        $cogs = 0;
-        $returnedRevenue = 0;
-        $returnedCogs = 0;
-
-        foreach ($sales as $sale) {
-            $revenue += $sale->total;
-            foreach ($sale->items as $item) {
-                $cogs += $item->cost_price * ($item->qty * $item->qty_per_unit);
-                foreach ($item->returnItems as $ri) {
-                    $returnedRevenue += $ri->refund_amount;
-                    if ($ri->restock) {
-                        $returnedCogs += $item->cost_price * ($ri->qty * $ri->qty_per_unit);
-                    }
-                }
-            }
-        }
-
-        $expenses = (int) Expense::query()
-            ->whereBetween('spent_at', [$from, $to])
-            ->sum('amount');
-
-        $netRevenue = $revenue - $returnedRevenue;
-        $netCogs = $cogs - $returnedCogs;
-        $grossProfit = $netRevenue - $netCogs;
-        $netProfit = $grossProfit - $expenses;
-
-        return response()->json([
-            'period' => ['from' => $from->toDateString(), 'to' => $to->toDateString()],
-            'revenue' => $revenue,
-            'returns_deduction' => $returnedRevenue,
-            'net_revenue' => $netRevenue,
-            'cogs' => $netCogs,
-            'gross_profit' => $grossProfit,
-            'expenses' => $expenses,
-            'net_profit' => $netProfit,
-        ]);
+        return response()->json($this->computeProfitLoss($request));
     }
 
     public function topProducts(Request $request): JsonResponse
@@ -131,36 +101,9 @@ class ReportController extends Controller
         [$from, $to] = $this->dateRange($request);
         $limit = min(max(1, (int) $request->query('limit', 20)), 50);
 
-        $items = SaleItem::query()
-            ->with('product:id,barcode,name')
-            ->whereHas('sale', fn ($q) => $q->whereBetween('completed_at', [$from, $to])->whereNotIn('status', [Sale::STATUS_HELD, Sale::STATUS_VOID]))
-            ->get();
-
-        $grouped = [];
-        foreach ($items as $item) {
-            $pid = $item->product_id;
-            if (! isset($grouped[$pid])) {
-                $grouped[$pid] = [
-                    'product_id' => $pid,
-                    'barcode' => $item->product?->barcode ?? '-',
-                    'name' => $item->product?->name ?? 'Produk',
-                    'base_qty_sold' => 0,
-                    'revenue' => 0,
-                    'profit' => 0,
-                ];
-            }
-            $baseQty = $item->qty * $item->qty_per_unit;
-            $itemCost = $item->cost_price * $baseQty;
-            $grouped[$pid]['base_qty_sold'] += $baseQty;
-            $grouped[$pid]['revenue'] += $item->subtotal;
-            $grouped[$pid]['profit'] += ($item->subtotal - $itemCost);
-        }
-
-        usort($grouped, fn ($a, $b) => $b['base_qty_sold'] <=> $a['base_qty_sold']);
-
         return response()->json([
             'period' => ['from' => $from->toDateString(), 'to' => $to->toDateString()],
-            'data' => array_slice(array_values($grouped), 0, $limit),
+            'data' => array_slice($this->computeTopProducts($request), 0, $limit),
         ]);
     }
 
@@ -193,12 +136,18 @@ class ReportController extends Controller
     public function expenses(Request $request): JsonResponse
     {
         [$from, $to] = $this->dateRange($request);
+        $terminalId = $request->query('terminal_id');
 
-        $rows = Expense::query()
-            ->with('user:id,name')
+        $query = Expense::query()
+            ->with(['user:id,name', 'shift.terminal:id,code,name'])
             ->whereBetween('spent_at', [$from, $to])
-            ->latest('spent_at')
-            ->get();
+            ->latest('spent_at');
+
+        if ($terminalId) {
+            $query->where('terminal_id', $terminalId);
+        }
+
+        $rows = $query->get();
 
         $byCategory = $rows->groupBy('category')->map(fn ($group, $cat) => [
             'category' => $cat,
@@ -215,6 +164,245 @@ class ReportController extends Controller
     }
 
     public function receivables(Request $request): JsonResponse
+    {
+        return response()->json($this->computeReceivables());
+    }
+
+    public function export(Request $request, string $type): BinaryFileResponse|JsonResponse
+    {
+        [$from, $to] = $this->dateRange($request);
+        $terminalId = $request->query('terminal_id');
+
+        if ($type === 'sales') {
+            $sales = Sale::query()
+                ->with(['user:id,name', 'customer:id,name', 'terminal:id,code,name'])
+                ->whereBetween('completed_at', [$from, $to])
+                ->whereNotIn('status', [Sale::STATUS_HELD, Sale::STATUS_VOID])
+                ->when($terminalId, fn ($q) => $q->where('terminal_id', $terminalId))
+                ->orderBy('completed_at')
+                ->get();
+
+            $headers = ['No Nota', 'Terminal', 'Tanggal', 'Kasir', 'Pelanggan', 'Subtotal', 'Diskon', 'PPN', 'Pembulatan', 'Total', 'Status'];
+            $rows = $sales->map(fn (Sale $s) => [
+                $s->number,
+                $s->terminal ? "{$s->terminal->code} - {$s->terminal->name}" : 'Utama',
+                $s->completed_at?->format('Y-m-d H:i'),
+                $s->user?->name ?? '-',
+                $s->customer?->name ?? 'Umum',
+                $s->subtotal,
+                $s->discount,
+                $s->tax,
+                $s->rounding,
+                $s->total,
+                $s->status,
+            ])->all();
+
+            $path = $this->excelService->writeSpreadsheetToTempFile('Laporan Penjualan', $headers, $rows);
+
+            return response()->download($path, "laporan_penjualan_{$from->format('Ymd')}_{$to->format('Ymd')}.xlsx")->deleteFileAfterSend(true);
+        }
+
+        if ($type === 'profit-loss') {
+            $pl = $this->computeProfitLoss($request);
+            $headers = ['Komponen', 'Nominal (Rp)'];
+            $rows = [
+                ['Periode', "{$pl['period']['from']} s/d {$pl['period']['to']}"],
+                ['Omzet Penjualan', $pl['revenue']],
+                ['Potongan Retur', -$pl['returns_deduction']],
+                ['Pendapatan Bersih', $pl['net_revenue']],
+                ['HPP (Harga Pokok Penjualan)', -$pl['cogs']],
+                ['Laba Kotor', $pl['gross_profit']],
+                ['Pengeluaran Operasional', -$pl['expenses']],
+                ['LABA BERSIH', $pl['net_profit']],
+            ];
+
+            $path = $this->excelService->writeSpreadsheetToTempFile('Laba Rugi', $headers, $rows);
+
+            return response()->download($path, "laporan_laba_rugi_{$from->format('Ymd')}_{$to->format('Ymd')}.xlsx")->deleteFileAfterSend(true);
+        }
+
+        if ($type === 'top-products') {
+            $items = $this->computeTopProducts($request);
+            $headers = ['Barcode', 'Nama Produk', 'Terjual (Satuan Dasar)', 'Omzet (Rp)', 'Laba Kotor (Rp)'];
+            $rows = array_map(fn ($p) => [
+                $p['barcode'],
+                $p['name'],
+                $p['base_qty_sold'],
+                $p['revenue'],
+                $p['profit'],
+            ], $items);
+
+            $path = $this->excelService->writeSpreadsheetToTempFile('Produk Terlaris', $headers, $rows);
+
+            return response()->download($path, "laporan_produk_terlaris_{$from->format('Ymd')}_{$to->format('Ymd')}.xlsx")->deleteFileAfterSend(true);
+        }
+
+        if ($type === 'stock') {
+            $products = Product::query()->with('category:id,name')->where('is_active', true)->orderBy('name')->get();
+            $headers = ['Barcode', 'Nama Produk', 'Kategori', 'Harga Beli', 'Stok', 'Stok Minimum', 'Nilai Stok'];
+            $rows = $products->map(fn (Product $p) => [
+                $p->barcode,
+                $p->name,
+                $p->category?->name ?? '-',
+                $p->cost_price,
+                $p->stock,
+                $p->min_stock,
+                max(0, $p->stock) * $p->cost_price,
+            ])->all();
+
+            $path = $this->excelService->writeSpreadsheetToTempFile('Laporan Stok', $headers, $rows);
+
+            return response()->download($path, 'laporan_stok_'.now()->format('Ymd').'.xlsx')->deleteFileAfterSend(true);
+        }
+
+        if ($type === 'expenses') {
+            $expenses = Expense::query()
+                ->with(['user:id,name', 'shift.terminal:id,code,name'])
+                ->whereBetween('spent_at', [$from, $to])
+                ->when($terminalId, fn ($q) => $q->where('terminal_id', $terminalId))
+                ->orderBy('spent_at')
+                ->get();
+
+            $headers = ['Tanggal', 'Terminal', 'Kategori', 'Nominal', 'Dari Laci Kas', 'Catatan', 'User'];
+            $rows = $expenses->map(fn (Expense $e) => [
+                $e->spent_at?->format('Y-m-d H:i'),
+                $e->shift?->terminal?->code ?? 'Utama',
+                $e->category,
+                $e->amount,
+                $e->from_cash_drawer ? 'Ya' : 'Tidak',
+                $e->note,
+                $e->user?->name ?? '-',
+            ])->all();
+
+            $path = $this->excelService->writeSpreadsheetToTempFile('Laporan Pengeluaran', $headers, $rows);
+
+            return response()->download($path, "laporan_pengeluaran_{$from->format('Ymd')}_{$to->format('Ymd')}.xlsx")->deleteFileAfterSend(true);
+        }
+
+        if ($type === 'receivables') {
+            $rec = $this->computeReceivables();
+            $headers = ['No Nota', 'Pelanggan', 'Total Piutang', 'Terbayar', 'Sisa', 'Jatuh Tempo', 'Status'];
+            $rows = array_map(fn ($r) => [
+                $r['sale_number'],
+                $r['customer_name'],
+                $r['amount'],
+                $r['paid_amount'],
+                $r['remaining'],
+                $r['due_date'] ?? '-',
+                $r['is_overdue'] ? 'Jatuh Tempo' : 'Aktif',
+            ], $rec['data']);
+
+            $path = $this->excelService->writeSpreadsheetToTempFile('Laporan Piutang', $headers, $rows);
+
+            return response()->download($path, 'laporan_piutang_'.now()->format('Ymd').'.xlsx')->deleteFileAfterSend(true);
+        }
+
+        return response()->json(['message' => 'Tipe ekspor laporan tidak didukung.'], 422);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function computeProfitLoss(Request $request): array
+    {
+        [$from, $to] = $this->dateRange($request);
+        $terminalId = $request->query('terminal_id');
+
+        $sales = Sale::query()
+            ->with(['items.returnItems'])
+            ->whereBetween('completed_at', [$from, $to])
+            ->whereNotIn('status', [Sale::STATUS_HELD, Sale::STATUS_VOID])
+            ->when($terminalId, fn ($q) => $q->where('terminal_id', $terminalId))
+            ->get();
+
+        $revenue = 0;
+        $cogs = 0;
+        $returnedRevenue = 0;
+        $returnedCogs = 0;
+
+        foreach ($sales as $sale) {
+            $revenue += $sale->total;
+            foreach ($sale->items as $item) {
+                $cogs += $item->cost_price * ($item->qty * $item->qty_per_unit);
+                foreach ($item->returnItems as $ri) {
+                    $returnedRevenue += $ri->refund_amount;
+                    if ($ri->restock) {
+                        $returnedCogs += $item->cost_price * ($ri->qty * $ri->qty_per_unit);
+                    }
+                }
+            }
+        }
+
+        $expenses = (int) Expense::query()
+            ->whereBetween('spent_at', [$from, $to])
+            ->when($terminalId, fn ($q) => $q->where('terminal_id', $terminalId))
+            ->sum('amount');
+
+        $netRevenue = $revenue - $returnedRevenue;
+        $netCogs = $cogs - $returnedCogs;
+        $grossProfit = $netRevenue - $netCogs;
+        $netProfit = $grossProfit - $expenses;
+
+        return [
+            'period' => ['from' => $from->toDateString(), 'to' => $to->toDateString()],
+            'revenue' => $revenue,
+            'returns_deduction' => $returnedRevenue,
+            'net_revenue' => $netRevenue,
+            'cogs' => $netCogs,
+            'gross_profit' => $grossProfit,
+            'expenses' => $expenses,
+            'net_profit' => $netProfit,
+        ];
+    }
+
+    /**
+     * @return array<int, array<string, mixed>>
+     */
+    private function computeTopProducts(Request $request): array
+    {
+        [$from, $to] = $this->dateRange($request);
+        $terminalId = $request->query('terminal_id');
+
+        $items = SaleItem::query()
+            ->with('product:id,barcode,name')
+            ->whereHas('sale', function ($q) use ($from, $to, $terminalId) {
+                $q->whereBetween('completed_at', [$from, $to])
+                    ->whereNotIn('status', [Sale::STATUS_HELD, Sale::STATUS_VOID]);
+                if ($terminalId) {
+                    $q->where('terminal_id', $terminalId);
+                }
+            })
+            ->get();
+
+        $grouped = [];
+        foreach ($items as $item) {
+            $pid = $item->product_id;
+            if (! isset($grouped[$pid])) {
+                $grouped[$pid] = [
+                    'product_id' => $pid,
+                    'barcode' => $item->product?->barcode ?? '-',
+                    'name' => $item->product?->name ?? 'Produk',
+                    'base_qty_sold' => 0,
+                    'revenue' => 0,
+                    'profit' => 0,
+                ];
+            }
+            $baseQty = $item->qty * $item->qty_per_unit;
+            $itemCost = $item->cost_price * $baseQty;
+            $grouped[$pid]['base_qty_sold'] += $baseQty;
+            $grouped[$pid]['revenue'] += $item->subtotal;
+            $grouped[$pid]['profit'] += ($item->subtotal - $itemCost);
+        }
+
+        usort($grouped, fn ($a, $b) => $b['base_qty_sold'] <=> $a['base_qty_sold']);
+
+        return array_values($grouped);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function computeReceivables(): array
     {
         $payments = SalePayment::query()
             ->with(['sale.customer', 'paymentMethod'])
@@ -246,85 +434,16 @@ class ReportController extends Controller
                 'due_date' => $p->due_date?->toDateString(),
                 'is_overdue' => $overdue,
             ];
-        });
+        })->values()->all();
 
-        return response()->json([
+        return [
             'summary' => [
-                'unpaid_count' => $list->count(),
+                'unpaid_count' => count($list),
                 'total_outstanding' => $totalOutstanding,
                 'overdue_total' => $overdueTotal,
             ],
-            'data' => $list->values(),
-        ]);
-    }
-
-    public function export(Request $request, string $type): BinaryFileResponse|JsonResponse
-    {
-        [$from, $to] = $this->dateRange($request);
-
-        if ($type === 'sales') {
-            $sales = Sale::query()
-                ->with(['user:id,name', 'customer:id,name'])
-                ->whereBetween('completed_at', [$from, $to])
-                ->whereNotIn('status', [Sale::STATUS_HELD, Sale::STATUS_VOID])
-                ->orderBy('completed_at')
-                ->get();
-
-            $headers = ['No Nota', 'Tanggal', 'Kasir', 'Pelanggan', 'Subtotal', 'Diskon', 'PPN', 'Pembulatan', 'Total', 'Status'];
-            $rows = $sales->map(fn (Sale $s) => [
-                $s->number,
-                $s->completed_at?->format('Y-m-d H:i'),
-                $s->user?->name ?? '-',
-                $s->customer?->name ?? 'Umum',
-                $s->subtotal,
-                $s->discount,
-                $s->tax,
-                $s->rounding,
-                $s->total,
-                $s->status,
-            ])->all();
-
-            $path = $this->excelService->writeSpreadsheetToTempFile('Laporan Penjualan', $headers, $rows);
-
-            return response()->download($path, "laporan_penjualan_{$from->format('Ymd')}_{$to->format('Ymd')}.xlsx")->deleteFileAfterSend(true);
-        }
-
-        if ($type === 'stock') {
-            $products = Product::query()->with('category:id,name')->where('is_active', true)->orderBy('name')->get();
-            $headers = ['Barcode', 'Nama Produk', 'Kategori', 'Harga Beli', 'Stok', 'Stok Minimum', 'Nilai Stok'];
-            $rows = $products->map(fn (Product $p) => [
-                $p->barcode,
-                $p->name,
-                $p->category?->name ?? '-',
-                $p->cost_price,
-                $p->stock,
-                $p->min_stock,
-                max(0, $p->stock) * $p->cost_price,
-            ])->all();
-
-            $path = $this->excelService->writeSpreadsheetToTempFile('Laporan Stok', $headers, $rows);
-
-            return response()->download($path, 'laporan_stok_'.now()->format('Ymd').'.xlsx')->deleteFileAfterSend(true);
-        }
-
-        if ($type === 'expenses') {
-            $expenses = Expense::query()->with('user:id,name')->whereBetween('spent_at', [$from, $to])->orderBy('spent_at')->get();
-            $headers = ['Tanggal', 'Kategori', 'Nominal', 'Dari Laci Kas', 'Catatan', 'User'];
-            $rows = $expenses->map(fn (Expense $e) => [
-                $e->spent_at?->format('Y-m-d H:i'),
-                $e->category,
-                $e->amount,
-                $e->from_cash_drawer ? 'Ya' : 'Tidak',
-                $e->note,
-                $e->user?->name ?? '-',
-            ])->all();
-
-            $path = $this->excelService->writeSpreadsheetToTempFile('Laporan Pengeluaran', $headers, $rows);
-
-            return response()->download($path, "laporan_pengeluaran_{$from->format('Ymd')}_{$to->format('Ymd')}.xlsx")->deleteFileAfterSend(true);
-        }
-
-        return response()->json(['message' => 'Tipe ekspor laporan tidak didukung (gunakan: sales, stock, expenses).'], 422);
+            'data' => $list,
+        ];
     }
 
     /**

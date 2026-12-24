@@ -15,6 +15,7 @@ use App\Http\Controllers\Api\SettingController;
 use App\Http\Controllers\Api\SetupController;
 use App\Http\Controllers\Api\ShiftController;
 use App\Http\Controllers\Api\SupplierController;
+use App\Http\Controllers\Api\TerminalController;
 use App\Http\Controllers\Api\UserController;
 use Illuminate\Support\Facades\Route;
 
@@ -44,6 +45,8 @@ Route::prefix('v1')->group(function () {
 
             // Shared read endpoints needed by POS screen
             Route::get('pos/config', [SettingController::class, 'posConfig']);
+            Route::get('pos/sync', [TerminalController::class, 'sync']);
+            Route::get('terminals', [TerminalController::class, 'index']);
             Route::get('categories', [CategoryController::class, 'index']);
             Route::get('products', [ProductController::class, 'index']);
             Route::get('products/scan/{barcode}', [ProductController::class, 'scan']);
@@ -144,6 +147,10 @@ Route::prefix('v1')->group(function () {
                 Route::get('users', [UserController::class, 'index']);
                 Route::post('users', [UserController::class, 'store']);
                 Route::put('users/{user}', [UserController::class, 'update']);
+
+                Route::post('terminals', [TerminalController::class, 'store']);
+                Route::put('terminals/{terminal}', [TerminalController::class, 'update']);
+                Route::delete('terminals/{terminal}', [TerminalController::class, 'destroy']);
 
                 Route::post('payment-methods', [PaymentMethodController::class, 'store']);
                 Route::put('payment-methods/{paymentMethod}', [PaymentMethodController::class, 'update']);

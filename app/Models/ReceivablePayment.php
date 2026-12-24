@@ -11,6 +11,7 @@ class ReceivablePayment extends Model
         'sale_payment_id',
         'customer_id',
         'shift_id',
+        'terminal_id',
         'user_id',
         'payment_method_id',
         'amount',

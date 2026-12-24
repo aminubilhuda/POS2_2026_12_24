@@ -5,24 +5,40 @@ namespace App\Services;
 use App\Models\Expense;
 use App\Models\ReceivablePayment;
 use App\Models\Sale;
-use App\Models\SalePayment;
 use App\Models\SaleReturn;
 use App\Models\Shift;
+use App\Models\Terminal;
 use App\Models\User;
 use Illuminate\Validation\ValidationException;
 
 class ShiftService
 {
-    public function currentShift(User $user): ?Shift
+    public function resolveTerminal(?int $terminalId = null): ?Terminal
     {
-        return Shift::query()
-            ->where('user_id', $user->id)
-            ->whereNull('closed_at')
-            ->latest('opened_at')
-            ->first();
+        if ($terminalId) {
+            return Terminal::query()->whereKey($terminalId)->where('is_active', true)->first();
+        }
+
+        return Terminal::query()->where('is_active', true)->orderBy('id')->first();
     }
 
-    public function openShift(User $user, int $openingCash, ?string $note = null): Shift
+    public function currentShift(User $user, ?int $terminalId = null): ?Shift
+    {
+        $query = Shift::query()
+            ->where('user_id', $user->id)
+            ->whereNull('closed_at');
+
+        if ($terminalId) {
+            $onTerminal = (clone $query)->where('terminal_id', $terminalId)->latest('opened_at')->first();
+            if ($onTerminal) {
+                return $onTerminal;
+            }
+        }
+
+        return $query->latest('opened_at')->first();
+    }
+
+    public function openShift(User $user, int $openingCash, ?string $note = null, ?int $terminalId = null): Shift
     {
         if ($this->currentShift($user)) {
             throw ValidationException::withMessages([
@@ -30,8 +46,33 @@ class ShiftService
             ]);
         }
 
+        $terminal = $this->resolveTerminal($terminalId);
+        if ($terminalId && ! $terminal) {
+            throw ValidationException::withMessages([
+                'terminal_id' => ['Terminal kasir tidak ditemukan atau sedang nonaktif.'],
+            ]);
+        }
+
+        if ($terminal) {
+            $occupied = Shift::query()
+                ->with('user:id,name')
+                ->where('terminal_id', $terminal->id)
+                ->whereNull('closed_at')
+                ->first();
+
+            if ($occupied) {
+                $byName = $occupied->user?->name ?? 'kasir lain';
+                throw ValidationException::withMessages([
+                    'terminal_id' => ["Terminal {$terminal->name} ({$terminal->code}) sedang dipakai shift aktif milik {$byName}."],
+                ]);
+            }
+
+            $terminal->update(['last_seen_at' => now()]);
+        }
+
         return Shift::create([
             'user_id' => $user->id,
+            'terminal_id' => $terminal?->id,
             'opening_cash' => max(0, $openingCash),
             'opened_at' => now(),
             'note' => $note,
@@ -43,6 +84,8 @@ class ShiftService
      */
     public function summarizeShift(Shift $shift): array
     {
+        $shift->loadMissing('terminal:id,code,name');
+
         $allShiftSales = Sale::query()
             ->with('payments.paymentMethod')
             ->where('shift_id', $shift->id)
@@ -90,19 +133,16 @@ class ShiftService
             }
         }
 
-        // Cash receivable settlements collected during this shift
         $cashReceivables = (int) ReceivablePayment::query()
             ->where('shift_id', $shift->id)
             ->whereHas('paymentMethod', fn ($q) => $q->where('type', 'cash'))
             ->sum('amount');
 
-        // Cash refunds / voids given out during this shift
         $cashRefunds = (int) SaleReturn::query()
             ->where('shift_id', $shift->id)
             ->where('refund_method', 'cash')
             ->sum('refund_amount');
 
-        // Expenses taken from cash drawer during this shift
         $cashExpenses = (int) Expense::query()
             ->where('shift_id', $shift->id)
             ->where('from_cash_drawer', true)
@@ -112,6 +152,11 @@ class ShiftService
 
         return [
             'shift_id' => $shift->id,
+            'terminal' => $shift->terminal ? [
+                'id' => $shift->terminal->id,
+                'code' => $shift->terminal->code,
+                'name' => $shift->terminal->name,
+            ] : null,
             'opening_cash' => $shift->opening_cash,
             'sales_count' => $activeSales->count(),
             'sales_total' => (int) $activeSales->sum('total'),
@@ -145,7 +190,7 @@ class ShiftService
         ]);
 
         return [
-            'shift' => $shift->fresh('user'),
+            'shift' => $shift->fresh(['user:id,name,username', 'terminal:id,code,name']),
             'summary' => $summary,
         ];
     }

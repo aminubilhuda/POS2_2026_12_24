@@ -73,7 +73,11 @@
 
         <!-- OPEN SHIFT FORM -->
         <template v-else>
-          <div class="t-caption">Masukkan modal awal kas tunai di laci sebelum mulai transaksi.</div>
+          <div class="t-caption">
+            Masukkan modal awal kas tunai di laci
+            <strong v-if="terminal.currentTerminal">({{ terminal.currentTerminal.code }} · {{ terminal.currentTerminal.name }})</strong>
+            sebelum mulai transaksi.
+          </div>
           <div class="form-field">
             <label class="form-label" for="openingCashInput">Modal Awal Laci (Rp)</label>
             <input id="openingCashInput" v-model.number="openingCash" type="number" min="0" step="10000" class="form-input form-input-lg tabular" />
@@ -110,6 +114,7 @@
 import { computed, ref, watch } from 'vue';
 import { api } from '../lib/api';
 import { rp } from '../lib/format';
+import { useTerminalStore } from '../stores/terminal';
 import { useToastStore } from '../stores/toast';
 
 const props = defineProps({
@@ -119,6 +124,7 @@ const props = defineProps({
 });
 
 const emit = defineEmits(['close', 'updated']);
+const terminal = useTerminalStore();
 const toast = useToastStore();
 
 const openingCash = ref(500000);
@@ -161,6 +167,7 @@ async function submitOpen() {
   try {
     await api.post('/shifts/open', {
       opening_cash: Math.max(0, Number(openingCash.value) || 0),
+      terminal_id: terminal.currentTerminal?.id || null,
       note: note.value || null,
     });
     toast.success('Shift berhasil dibuka.');
@@ -200,7 +207,9 @@ async function printZReport() {
   printing.value = true;
   printError.value = '';
   try {
-    await api.post(`/shifts/${closedShiftId.value}/print`, {});
+    await api.post(`/shifts/${closedShiftId.value}/print`, {
+      printer_name: terminal.localPrinterName || null,
+    });
     toast.success('Laporan tutup shift dikirim ke printer.');
   } catch (e) {
     printError.value = e.message;

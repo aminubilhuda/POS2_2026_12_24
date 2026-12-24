@@ -12,11 +12,11 @@ class EscPosService
     private const ESC = "\x1B";
     private const GS = "\x1D";
 
-    public function buildReceiptData(Sale $sale): array
+    public function buildReceiptData(Sale $sale, ?int $paperWidthOverride = null): array
     {
-        $sale->loadMissing(['items.product', 'payments.paymentMethod', 'customer', 'user']);
+        $sale->loadMissing(['items.product', 'payments.paymentMethod', 'customer', 'user', 'terminal']);
         $settings = Setting::allMap();
-        $paperWidth = (int) ($settings['printer_paper_width'] ?? 80);
+        $paperWidth = $paperWidthOverride ?: (int) ($settings['printer_paper_width'] ?? 80);
         $cols = $paperWidth <= 58 ? 32 : 48;
 
         $text = $this->buildReceiptText($sale, $settings, $cols);
@@ -57,6 +57,9 @@ class EscPosService
         $lines[] = $this->center('LAPORAN TUTUP SHIFT (Z-REPORT)', $cols);
         $lines[] = $hr;
         $lines[] = $this->pair('Kasir', (string) ($shift->user?->name ?? '-'), $cols);
+        if ($shift->terminal) {
+            $lines[] = $this->pair('Terminal', "{$shift->terminal->name} ({$shift->terminal->code})", $cols);
+        }
         $lines[] = $this->pair('Buka', $shift->opened_at?->format('d/m/Y H:i') ?? '-', $cols);
         $lines[] = $this->pair('Tutup', ($shift->closed_at ?? now())->format('d/m/Y H:i'), $cols);
         $lines[] = $hr;
@@ -289,6 +292,9 @@ class EscPosService
         $lines[] = $hr;
         $lines[] = $this->pair('No: '.$sale->number, ($sale->completed_at ?? $sale->created_at)?->format('d/m/Y H:i') ?? '', $cols);
         $lines[] = $this->pair('Kasir: '.($sale->user?->name ?? '-'), $sale->customer?->name ?? 'Umum', $cols);
+        if ($sale->terminal) {
+            $lines[] = $this->pair('Terminal: '.$sale->terminal->name, $sale->terminal->code, $cols);
+        }
         $lines[] = $hr;
 
         foreach ($sale->items as $item) {

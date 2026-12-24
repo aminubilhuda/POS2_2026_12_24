@@ -12,8 +12,12 @@
 
       <div class="card">
         <div style="display:flex;gap:10px;margin-bottom:14px;flex-wrap:wrap;">
-          <input v-model="search" class="form-input" style="max-width:280px;" placeholder="Cari nomor nota / pelanggan..." @input="load(1)" />
-          <select v-model="statusFilter" class="form-select" style="max-width:200px;" @change="load(1)">
+          <input v-model="search" class="form-input" style="max-width:260px;" placeholder="Cari nomor nota / pelanggan..." @input="load(1)" />
+          <select v-model="terminalFilter" class="form-select" style="max-width:190px;" @change="load(1)">
+            <option value="">Semua Terminal</option>
+            <option v-for="t in terminals" :key="t.id" :value="t.id">{{ t.code }} · {{ t.name }}</option>
+          </select>
+          <select v-model="statusFilter" class="form-select" style="max-width:190px;" @change="load(1)">
             <option value="">Semua Status</option>
             <option value="completed">Selesai</option>
             <option value="partial_return">Retur Sebagian</option>
@@ -31,6 +35,7 @@
             <thead>
               <tr>
                 <th>No. Nota</th>
+                <th>Terminal</th>
                 <th>Waktu</th>
                 <th>Kasir</th>
                 <th>Pelanggan</th>
@@ -43,6 +48,7 @@
             <tbody>
               <tr v-for="s in sales" :key="s.id">
                 <td class="fw-800 tabular">{{ s.number }}</td>
+                <td><span class="status-pill status-ok">{{ s.terminal?.code || 'K1' }}</span></td>
                 <td class="tabular">{{ formatDateTime(s.completed_at || s.created_at) }}</td>
                 <td>{{ s.user?.name || '-' }}</td>
                 <td>{{ s.customer?.name || 'Umum' }}</td>
@@ -185,8 +191,10 @@ const auth = useAuthStore();
 const toast = useToastStore();
 
 const sales = ref([]);
+const terminals = ref([]);
 const loading = ref(true);
 const search = ref('');
+const terminalFilter = ref('');
 const statusFilter = ref('');
 const meta = reactive({ current_page: 1, last_page: 1, total: 0 });
 
@@ -219,6 +227,7 @@ async function load(page = 1) {
   try {
     const params = new URLSearchParams({ page: String(page), per_page: '50' });
     if (search.value.trim()) params.set('search', search.value.trim());
+    if (terminalFilter.value) params.set('terminal_id', String(terminalFilter.value));
     if (statusFilter.value) params.set('status', statusFilter.value);
     const res = await api.get(`/sales?${params.toString()}`);
     sales.value = res.data || [];
@@ -303,5 +312,13 @@ async function submitRefund() {
   }
 }
 
-onMounted(() => load(1));
+onMounted(async () => {
+  try {
+    const tRes = await api.get('/terminals');
+    terminals.value = tRes.data || [];
+  } catch {
+    // ignore
+  }
+  load(1);
+});
 </script>

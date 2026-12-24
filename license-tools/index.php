@@ -71,6 +71,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
             $deviceId = strtoupper(preg_replace('/\s+/', '', (string) ($_POST['device_id'] ?? '')));
             $customer = trim((string) ($_POST['customer'] ?? ''));
             $edition = trim((string) ($_POST['edition'] ?? 'v1')) ?: 'v1';
+            $maxTerminals = max(1, (int) ($_POST['max_terminals'] ?? 1));
             $licenseType = (string) ($_POST['license_type'] ?? 'lifetime');
             $expires = $licenseType === 'timed' ? trim((string) ($_POST['expires_at'] ?? '')) : null;
             $note = trim((string) ($_POST['note'] ?? ''));
@@ -88,6 +89,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                         'device_id' => $deviceId,
                         'customer' => $customer,
                         'edition' => $edition,
+                        'max_terminals' => $maxTerminals,
                         'issued_at' => date('Y-m-d'),
                         'expires_at' => $expires,
                     ];
@@ -404,17 +406,22 @@ if (file_exists($logPath)) {
             <label for="edition">Edisi Produk</label>
             <select id="edition" name="edition">
               <option value="v1">POS Desktop v1 (Standar)</option>
-              <option value="v1-pro">POS Desktop v1 Pro</option>
+              <option value="v1-lan">POS Multi-Kasir LAN</option>
             </select>
           </div>
 
           <div class="field">
-            <label for="license_type">Model Masa Berlaku</label>
-            <select id="license_type" name="license_type" onchange="toggleExpiry()">
-              <option value="lifetime">Seumur Hidup (Beli Putus)</option>
-              <option value="timed">Berbatas Waktu (Langganan)</option>
-            </select>
+            <label for="max_terminals">Maksimal Terminal / Kasir</label>
+            <input id="max_terminals" name="max_terminals" type="number" min="1" max="50" value="<?= h((string) ($_POST['max_terminals'] ?? '3')) ?>" />
           </div>
+        </div>
+
+        <div class="field">
+          <label for="license_type">Model Masa Berlaku</label>
+          <select id="license_type" name="license_type" onchange="toggleExpiry()">
+            <option value="lifetime">Seumur Hidup (Beli Putus)</option>
+            <option value="timed">Berbatas Waktu (Langganan)</option>
+          </select>
         </div>
 
         <div id="expiryRow" class="field" style="display:none;">

@@ -32,6 +32,7 @@
 <script setup>
 import { ref } from 'vue';
 import { api } from '../lib/api';
+import { useTerminalStore } from '../stores/terminal';
 import { useToastStore } from '../stores/toast';
 
 const props = defineProps({
@@ -41,6 +42,7 @@ const props = defineProps({
 });
 
 const emit = defineEmits(['close', 'printer-error']);
+const terminal = useTerminalStore();
 const toast = useToastStore();
 const printing = ref(false);
 const printError = ref('');
@@ -53,7 +55,10 @@ async function doPrint() {
   }
   printing.value = true;
   try {
-    await api.post(`/sales/${props.saleId}/print`, {});
+    await api.post(`/sales/${props.saleId}/print`, {
+      printer_name: terminal.localPrinterName || null,
+      paper_width: terminal.localPaperWidth ? Number(terminal.localPaperWidth) : null,
+    });
     toast.success('Struk dikirim ke printer thermal.');
     emit('printer-error', '');
     emit('close');

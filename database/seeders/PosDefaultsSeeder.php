@@ -4,6 +4,7 @@ namespace Database\Seeders;
 
 use App\Models\PaymentMethod;
 use App\Models\Setting;
+use App\Models\Terminal;
 use Illuminate\Database\Seeder;
 use Spatie\Permission\Models\Permission;
 use Spatie\Permission\Models\Role;
@@ -107,5 +108,10 @@ class PosDefaultsSeeder extends Seeder
         foreach ($defaultSettings as $key => $value) {
             Setting::firstOrCreate(['key' => $key], ['value' => $value]);
         }
+
+        Terminal::firstOrCreate(
+            ['code' => 'K1'],
+            ['name' => 'Kasir 1', 'is_active' => true]
+        );
     }
 }

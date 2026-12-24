@@ -11,14 +11,14 @@
           v-model="searchQuery"
           type="text"
           class="search-input"
-          style="height:44px;"
-          placeholder="Scan barcode (Enter) atau cari nama produk..."
+          style="height:44px;padding-right:48px;"
+          placeholder="Scan barcode / cari produk..."
           autocomplete="off"
           aria-label="Scan barcode atau cari produk"
           @input="onSearchInput"
           @keydown.enter.prevent="onScanEnter"
         />
-        <span class="kbd-badge">F2 · Scan</span>
+        <span class="kbd-badge">F2</span>
       </div>
     </template>
 
@@ -436,7 +436,11 @@
           <div v-for="h in pos.heldOrders" :key="h.id" class="order-item">
             <div style="display:flex;justify-content:space-between;">
               <div>
-                <div class="fw-800">{{ h.number }} · {{ h.customer?.name || 'Pelanggan Umum' }}</div>
+                <div class="fw-800">
+                  {{ h.number }}
+                  <span v-if="h.terminal" class="status-pill status-ok" style="margin-left:4px;">{{ h.terminal.code }}</span>
+                  · {{ h.customer?.name || 'Pelanggan Umum' }}
+                </div>
                 <div class="t-caption">{{ h.items?.length || 0 }} item · {{ rp(h.total) }}</div>
               </div>
               <button type="button" class="t-caption fw-800" style="color:var(--danger);" @click="deleteHeld(h.id)">Hapus</button>
@@ -504,10 +508,12 @@ import { api } from '../lib/api';
 import { initials, rp } from '../lib/format';
 import { useAuthStore } from '../stores/auth';
 import { usePosStore } from '../stores/pos';
+import { useTerminalStore } from '../stores/terminal';
 import { useToastStore } from '../stores/toast';
 
 const auth = useAuthStore();
 const pos = usePosStore();
+const terminal = useTerminalStore();
 const toast = useToastStore();
 
 const searchRef = ref(null);
@@ -540,6 +546,7 @@ const splitPayments = ref([]);
 const submittingPay = ref(false);
 
 let searchTimer = null;
+let syncInterval = null;
 
 const selectedMethod = computed(() => pos.paymentMethods.find((m) => m.id === selectedMethodId.value));
 const splitPaid = computed(() => splitPayments.value.reduce((a, b) => a + b.amount, 0));
@@ -750,6 +757,8 @@ async function confirmPayment() {
   submittingPay.value = true;
   try {
     const res = await api.post('/sales', {
+      terminal_id: terminal.currentTerminal?.id || null,
+      paper_width: terminal.localPaperWidth ? Number(terminal.localPaperWidth) : null,
       customer_id: pos.customerId,
       held_sale_id: pos.heldSaleId,
       discount: pos.orderDiscount,
@@ -802,6 +811,30 @@ function onKeydown(e) {
   }
 }
 
+async function syncLiveStock() {
+  if (!products.value.length) return;
+  try {
+    const ids = products.value.map((p) => p.id).join(',');
+    const res = await api.get(`/pos/sync?product_ids=${ids}&all_terminals=1`);
+    if (res?.stocks) {
+      for (const p of products.value) {
+        if (Object.prototype.hasOwnProperty.call(res.stocks, p.id)) {
+          p.stock = Number(res.stocks[p.id]);
+        }
+      }
+    }
+    if (typeof res?.online_terminals === 'number') {
+      terminal.onlineTerminals = res.online_terminals;
+    }
+    if (typeof res?.held_count === 'number' && res.held_count !== pos.heldOrders.length) {
+      const heldRes = await api.get('/sales/held');
+      pos.heldOrders = heldRes.data || [];
+    }
+  } catch {
+    // silent background poll
+  }
+}
+
 onMounted(async () => {
   window.addEventListener('keydown', onKeydown);
   try {
@@ -816,10 +849,12 @@ onMounted(async () => {
   } catch (e) {
     toast.error(e.message);
   }
+  syncInterval = setInterval(syncLiveStock, 8000);
   nextTick(() => searchRef.value?.focus());
 });
 
 onUnmounted(() => {
   window.removeEventListener('keydown', onKeydown);
+  if (syncInterval) clearInterval(syncInterval);
 });
 </script>

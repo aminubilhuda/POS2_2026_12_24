@@ -10,6 +10,7 @@ class Expense extends Model
     protected $fillable = [
         'user_id',
         'shift_id',
+        'terminal_id',
         'amount',
         'category',
         'note',

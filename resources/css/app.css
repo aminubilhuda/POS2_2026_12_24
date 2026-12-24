@@ -306,16 +306,47 @@ a:focus-visible {
 .navbar-left {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   min-width: 0;
-  flex: 1;
+  flex: 1 1 auto;
 }
 
 .navbar-right {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   flex-shrink: 0;
+}
+
+.app-shell.with-order .app-navbar {
+  padding: 0 14px;
+  gap: 10px;
+}
+
+.app-shell.with-order .navbar-right {
+  gap: 6px;
+}
+
+.app-shell.with-order .nav-status-pill {
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+.app-shell.with-order .nav-terminal-name,
+.app-shell.with-order .nav-user-meta {
+  display: none;
+}
+
+.app-shell.with-order .nav-user-chip {
+  padding: 0 5px;
+}
+
+.search-wrap {
+  flex: 1 1 auto;
+  min-width: 0;
+  position: relative;
+  display: flex;
+  align-items: center;
 }
 
 .icon-btn {

@@ -14,6 +14,7 @@ class SaleReturn extends Model
         'number',
         'sale_id',
         'shift_id',
+        'terminal_id',
         'user_id',
         'approved_by',
         'type',

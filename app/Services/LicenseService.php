@@ -104,11 +104,14 @@ class LicenseService
         if ($savedCode) {
             $verified = $this->verifyActivationCode($savedCode, $deviceId);
             if ($verified['valid']) {
+                $maxTerminals = max(1, (int) ($verified['payload']['max_terminals'] ?? 1));
+
                 return [
                     'status' => 'active',
                     'is_valid' => true,
                     'device_id' => $deviceId,
                     'license_payload' => $verified['payload'],
+                    'max_terminals' => $maxTerminals,
                     'demo_days_remaining' => 0,
                     'clock_tampered' => false,
                 ];
@@ -124,10 +127,16 @@ class LicenseService
             'status' => $clockTampered ? 'clock_tampered' : ($demoValid ? 'demo' : 'expired'),
             'is_valid' => $demoValid,
             'device_id' => $deviceId,
+            'max_terminals' => (int) config('pos.demo_max_terminals', 3),
             'demo_expires_at' => $expiresAt->toIso8601String(),
             'demo_days_remaining' => $demoValid ? $daysRemaining : 0,
             'clock_tampered' => $clockTampered,
         ];
+    }
+
+    public function maxTerminals(): int
+    {
+        return max(1, (int) ($this->status()['max_terminals'] ?? 1));
     }
 
     /**

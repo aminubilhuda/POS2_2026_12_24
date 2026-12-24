@@ -24,13 +24,17 @@ class SaleController extends Controller
         $perPage = min(max(1, (int) $request->query('per_page', 50)), (int) config('pos.max_per_page', 50));
 
         $query = Sale::query()
-            ->with(['user:id,name,username', 'customer:id,name,phone', 'payments.paymentMethod'])
+            ->with(['user:id,name,username', 'terminal:id,code,name', 'customer:id,name,phone', 'payments.paymentMethod'])
             ->where('status', '!=', Sale::STATUS_HELD)
             ->latest('created_at');
 
         // PRD §5: Kasir only sees their own transactions
         if (! $user->can('sale.refund') && ! $user->can('report.view')) {
             $query->where('user_id', $user->id);
+        }
+
+        if ($terminalId = $request->query('terminal_id')) {
+            $query->where('terminal_id', $terminalId);
         }
 
         if ($status = $request->query('status')) {
@@ -69,8 +73,10 @@ class SaleController extends Controller
     public function store(Request $request): JsonResponse
     {
         $validated = $request->validate([
+            'terminal_id' => ['nullable', 'integer', 'exists:terminals,id'],
             'customer_id' => ['nullable', 'exists:customers,id'],
             'held_sale_id' => ['nullable', 'integer', 'exists:sales,id'],
+            'paper_width' => ['nullable', 'in:58,80'],
             'discount' => ['nullable', 'integer', 'min:0'],
             'tax_enabled' => ['nullable', 'boolean'],
             'tax_rate' => ['nullable', 'numeric', 'min:0', 'max:100'],
@@ -89,18 +95,24 @@ class SaleController extends Controller
             'payments.*.due_date' => ['nullable', 'date'],
         ]);
 
+        if (empty($validated['terminal_id']) && $request->header('X-Terminal-Id')) {
+            $validated['terminal_id'] = (int) $request->header('X-Terminal-Id');
+        }
+
         $sale = $this->saleService->createSale($request->user(), $validated);
+        $paperWidth = isset($validated['paper_width']) ? (int) $validated['paper_width'] : null;
 
         return response()->json([
             'message' => 'Transaksi berhasil disimpan.',
             'data' => $sale,
-            'receipt' => $this->escPosService->buildReceiptData($sale),
+            'receipt' => $this->escPosService->buildReceiptData($sale, $paperWidth),
         ], 201);
     }
 
     public function hold(Request $request): JsonResponse
     {
         $validated = $request->validate([
+            'terminal_id' => ['nullable', 'integer', 'exists:terminals,id'],
             'customer_id' => ['nullable', 'exists:customers,id'],
             'discount' => ['nullable', 'integer', 'min:0'],
             'tax_enabled' => ['nullable', 'boolean'],
@@ -114,6 +126,10 @@ class SaleController extends Controller
             'items.*.discount' => ['nullable', 'integer', 'min:0'],
         ]);
 
+        if (empty($validated['terminal_id']) && $request->header('X-Terminal-Id')) {
+            $validated['terminal_id'] = (int) $request->header('X-Terminal-Id');
+        }
+
         $sale = $this->saleService->holdSale($request->user(), $validated);
 
         return response()->json([
@@ -126,11 +142,18 @@ class SaleController extends Controller
     {
         $user = $request->user();
         $query = Sale::query()
-            ->with(['items.product.units', 'customer:id,name', 'user:id,name'])
+            ->with(['items.product.units', 'customer:id,name', 'user:id,name', 'terminal:id,code,name'])
             ->where('status', Sale::STATUS_HELD)
             ->latest();
 
-        if (! $user->can('sale.refund') && ! $user->can('report.view')) {
+        if (! $request->boolean('all_terminals', true)) {
+            $terminalId = (int) ($request->header('X-Terminal-Id') ?: $request->query('terminal_id', 0));
+            if ($terminalId > 0) {
+                $query->where('terminal_id', $terminalId);
+            }
+        }
+
+        if (! $user->can('sale.refund') && ! $user->can('report.view') && ! $request->boolean('all_terminals', true)) {
             $query->where('user_id', $user->id);
         }
 
@@ -221,10 +244,12 @@ class SaleController extends Controller
 
     public function printReceipt(Request $request, Sale $sale): JsonResponse
     {
-        $data = $this->escPosService->buildReceiptData($sale);
+        $paperWidth = $request->input('paper_width') ? (int) $request->input('paper_width') : null;
+        $printerOverride = $request->input('printer_name') ?: null;
+        $data = $this->escPosService->buildReceiptData($sale, $paperWidth);
 
         try {
-            $this->escPosService->sendRawToPrinter(base64_decode($data['escpos_base64']));
+            $this->escPosService->sendRawToPrinter(base64_decode($data['escpos_base64']), $printerOverride);
         } catch (\Throwable $e) {
             return response()->json([
                 'message' => $e->getMessage(),
@@ -238,12 +263,13 @@ class SaleController extends Controller
         ]);
     }
 
-    public function openDrawer(): JsonResponse
+    public function openDrawer(Request $request): JsonResponse
     {
         $bytes = $this->escPosService->buildOpenDrawerEscPosBytes();
+        $printerOverride = $request->input('printer_name') ?: null;
 
         try {
-            $this->escPosService->sendRawToPrinter($bytes);
+            $this->escPosService->sendRawToPrinter($bytes, $printerOverride);
         } catch (\Throwable $e) {
             return response()->json([
                 'message' => $e->getMessage(),

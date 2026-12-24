@@ -6,6 +6,7 @@
         "build": "vite build",
         "dev": "vite",
         "pos": "./Mulai-POS.command",
+        "pos:lan": "./Mulai-Server-LAN.command",
         "license": "./license-tools/Buka-License-Studio.command",
         "test": "/Users/godboy/Library/FlyEnv/app/static-php-8.4.21/bin/php artisan test"
     },
