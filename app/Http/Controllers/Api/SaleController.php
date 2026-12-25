@@ -239,8 +239,13 @@ class SaleController extends Controller
             return response()->json(['message' => 'Anda tidak berhak mencetak transaksi ini.'], 403);
         }
 
+        $paperWidth = $request->query('paper_width') ? (int) $request->query('paper_width') : null;
+        if ($paperWidth !== null && ! in_array($paperWidth, [58, 80], true)) {
+            $paperWidth = null;
+        }
+
         return response()->json([
-            'data' => $this->escPosService->buildReceiptData($sale),
+            'data' => $this->escPosService->buildReceiptData($sale, $paperWidth),
         ]);
     }
 

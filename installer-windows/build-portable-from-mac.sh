@@ -111,12 +111,58 @@ cp "$INSTALLER_DIR/scripts/Setup-Shortcut-Desktop.bat" "$STAGE_DIR/Buat-Shortcut
 cp "$INSTALLER_DIR/scripts/Buka-Firewall-LAN.bat" "$STAGE_DIR/Buka-Firewall-LAN.bat"
 cp "$INSTALLER_DIR/scripts/Hubungkan-Kasir-Client.bat" "$STAGE_DIR/Hubungkan-Kasir-Client.bat"
 
+cat > "$STAGE_DIR/TokoKu-Print-Agent.vbs" <<'EOF'
+Set fso = CreateObject("Scripting.FileSystemObject")
+Set shell = CreateObject("WScript.Shell")
+rootDir = fso.GetParentFolderName(WScript.ScriptFullName)
+psScript = fso.BuildPath(rootDir, "scripts\TokoKu-Print-Agent.ps1")
+cmd = "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File """ & psScript & """"
+shell.Run cmd, 0, False
+EOF
+
 OUT_ZIP="$DIST_DIR/TokoKu-POS-Portable-v${VERSION}-win64.zip"
 rm -f "$OUT_ZIP"
 echo "[5/5] Mengemas ke ZIP: $OUT_ZIP"
 (cd "$STAGE_DIR" && zip -qr "$OUT_ZIP" .)
 
+# Build ultra-lightweight Client + USB Print Agent Kit (~15 KB) for PC Kasir 2-5 (no PHP needed!)
+CLIENT_STAGE="$INSTALLER_DIR/build/client-kit"
+rm -rf "$CLIENT_STAGE"
+mkdir -p "$CLIENT_STAGE/scripts" "$CLIENT_STAGE/assets"
+cp "$INSTALLER_DIR/scripts/TokoKu-Print-Agent.ps1" "$CLIENT_STAGE/scripts/"
+cp "$INSTALLER_DIR/scripts/Launch-Print-Agent.vbs" "$CLIENT_STAGE/scripts/"
+cp "$INSTALLER_DIR/scripts/Hubungkan-Kasir-Client.bat" "$CLIENT_STAGE/Hubungkan-Kasir-Client.bat"
+cp "$INSTALLER_DIR/assets/tokoku.ico" "$CLIENT_STAGE/assets/"
+cp "$STAGE_DIR/TokoKu-Print-Agent.vbs" "$CLIENT_STAGE/TokoKu-Print-Agent.vbs"
+
+cat > "$CLIENT_STAGE/BACA-CARA-PAKAI.txt" <<'EOF'
+============================================================
+  TokoKu POS — Paket PC Kasir Client (Kasir 2, 3, 4, 5)
+  Termasuk Print Agent Printer USB Lokal (Tanpa Sharing!)
+============================================================
+
+1. Ekstrak folder ini di PC Kasir 2 / 3 / 4 / 5 (misal: C:\TokoKuClient\).
+2. Pastikan PC ini tersambung ke WiFi / kabel LAN yang sama dengan PC Server (Kasir 1).
+3. Klik 2x "Hubungkan-Kasir-Client.bat", lalu ketik alamat IP PC Server (contoh: 192.168.1.10).
+   -> Otomatis membuat shortcut Desktop "TokoKu POS (Client)" + menjalankan
+      "TokoKu Print Agent" (auto-start tiap Windows menyala).
+4. Setelah login di TokoKu POS:
+   - Klik tombol Terminal (K1) di navbar atas.
+   - Pilih terminal meja ini (misal: K2 - Kasir 2).
+   - Pada "Metode Cetak Struk PC Ini", pilih:
+     "Printer USB Lokal PC Ini (TokoKu Print Agent - Tanpa Sharing)"
+   - Klik "Pindai Printer USB PC Ini", pilih printer USB meja ini, lalu klik "Simpan untuk PC Ini".
+
+Selesai! Cetak struk, logo bitmap, auto-cut, dan buka laci uang RJ11 langsung keluar
+ke printer USB meja kasir ini tanpa perlu Windows Printer Sharing.
+EOF
+
+CLIENT_ZIP="$DIST_DIR/TokoKu-POS-Client-PrintAgent-v${VERSION}-win64.zip"
+rm -f "$CLIENT_ZIP"
+(cd "$CLIENT_STAGE" && zip -qr "$CLIENT_ZIP" .)
+
 echo ""
 echo "=== SELESAI! ==="
-echo "File siap dicopy ke Windows: $OUT_ZIP"
-ls -lh "$OUT_ZIP"
+echo "1. Server/Standalone Portable: $OUT_ZIP"
+echo "2. Client Kasir 2-5 + Print USB: $CLIENT_ZIP"
+ls -lh "$OUT_ZIP" "$CLIENT_ZIP"

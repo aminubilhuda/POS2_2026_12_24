@@ -114,6 +114,7 @@
 import { computed, ref, watch } from 'vue';
 import { api } from '../lib/api';
 import { rp } from '../lib/format';
+import { printRawViaAgent } from '../lib/printAgent';
 import { useTerminalStore } from '../stores/terminal';
 import { useToastStore } from '../stores/toast';
 
@@ -207,6 +208,12 @@ async function printZReport() {
   printing.value = true;
   printError.value = '';
   try {
+    if (terminal.printMode === 'local_agent' && zReport.value?.escpos_base64) {
+      await printRawViaAgent(zReport.value.escpos_base64, terminal.localPrinterName);
+      toast.success('Laporan tutup shift dikirim ke printer USB lokal PC ini.');
+      return;
+    }
+
     await api.post(`/shifts/${closedShiftId.value}/print`, {
       printer_name: terminal.localPrinterName || null,
     });

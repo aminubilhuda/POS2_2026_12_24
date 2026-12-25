@@ -41,6 +41,7 @@ Name: "desktopicon"; Description: "Buat ikon shortcut {#AppName} di Desktop"; Gr
 Name: "lanicon"; Description: "Buat shortcut Mode Server Multi-Kasir LAN di Desktop"; GroupDescription: "Shortcut:"; Flags: unchecked
 Name: "lanfirewall"; Description: "Izinkan akses jaringan lokal (Windows Firewall port 18780) untuk Multi-Kasir LAN"; GroupDescription: "Jaringan Multi-Kasir:"; Flags: unchecked
 Name: "startup"; Description: "Jalankan {#AppName} otomatis saat Windows menyala"; GroupDescription: "Opsi Tambahan:"; Flags: unchecked
+Name: "printagent"; Description: "Jalankan TokoKu Print Agent (cetak printer USB lokal tanpa sharing)"; GroupDescription: "Opsi Tambahan:"
 
 [Files]
 ; Entire staged production bundle (php/, app/, scripts/, config/, assets/, Panduan-POS-Desktop.pdf)
@@ -51,15 +52,18 @@ Name: "{group}\{#AppName}"; Filename: "wscript.exe"; Parameters: """{app}\{#AppE
 Name: "{group}\{#AppName} (Server LAN)"; Filename: "wscript.exe"; Parameters: """{app}\{#AppLanWrapper}"""; WorkingDir: "{app}"; IconFilename: "{app}\assets\tokoku.ico"
 Name: "{group}\Buka Firewall Multi-Kasir LAN"; Filename: "{app}\Buka-Firewall-LAN.bat"; WorkingDir: "{app}"
 Name: "{group}\Hubungkan PC Kasir Client (LAN)"; Filename: "{app}\Hubungkan-Kasir-Client.bat"; WorkingDir: "{app}"
+Name: "{group}\TokoKu Print Agent (USB Lokal)"; Filename: "wscript.exe"; Parameters: """{app}\scripts\Launch-Print-Agent.vbs"""; WorkingDir: "{app}"; IconFilename: "{app}\assets\tokoku.ico"
 Name: "{group}\Panduan Penggunaan (PDF)"; Filename: "{app}\Panduan-POS-Desktop.pdf"
 Name: "{group}\Uninstall {#AppName}"; Filename: "{uninstallexe}"
 
 Name: "{autodesktop}\{#AppName}"; Filename: "wscript.exe"; Parameters: """{app}\{#AppExeWrapper}"""; WorkingDir: "{app}"; IconFilename: "{app}\assets\tokoku.ico"; Tasks: desktopicon
 Name: "{autodesktop}\{#AppName} (Server LAN)"; Filename: "wscript.exe"; Parameters: """{app}\{#AppLanWrapper}"""; WorkingDir: "{app}"; IconFilename: "{app}\assets\tokoku.ico"; Tasks: lanicon
 Name: "{userstartup}\{#AppName}"; Filename: "wscript.exe"; Parameters: """{app}\{#AppExeWrapper}"""; WorkingDir: "{app}"; IconFilename: "{app}\assets\tokoku.ico"; Tasks: startup
+Name: "{userstartup}\TokoKu Print Agent"; Filename: "wscript.exe"; Parameters: """{app}\scripts\Launch-Print-Agent.vbs"""; WorkingDir: "{app}"; IconFilename: "{app}\assets\tokoku.ico"; Tasks: printagent
 
 [Run]
 Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""TokoKu POS LAN (Port 18780)"" dir=in action=allow protocol=TCP localport=18780 profile=private"; Flags: runhidden; Tasks: lanfirewall
+Filename: "wscript.exe"; Parameters: """{app}\scripts\Launch-Print-Agent.vbs"""; Flags: nowait runhidden; Tasks: printagent
 Filename: "wscript.exe"; Parameters: """{app}\{#AppExeWrapper}"""; Description: "Jalankan {#AppName} sekarang"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]

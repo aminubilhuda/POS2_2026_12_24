@@ -233,8 +233,53 @@
             </div>
 
             <div class="form-field">
-              <label class="form-label">Printer Lokal PC Ini (opsional)</label>
-              <input v-model="terminalDraft.localPrinterName" class="form-input" placeholder="Kosong = ikut server, atau \\localhost\POS-80" />
+              <label class="form-label">Metode Cetak Struk PC Ini</label>
+              <select v-model="terminalDraft.printMode" class="form-select">
+                <option value="server">Via Server / Printer Jaringan LAN (Default)</option>
+                <option value="local_agent">Printer USB Lokal PC Ini (TokoKu Print Agent — Tanpa Sharing)</option>
+              </select>
+              <div style="display:flex;align-items:center;gap:8px;margin-top:6px;flex-wrap:wrap;">
+                <span v-if="agentStatus" class="badge badge-primary">
+                  Print Agent Aktif ({{ agentStatus.hostname }} · {{ agentStatus.printer_count }} printer)
+                </span>
+                <span v-else class="badge badge-muted">
+                  Print Agent USB tidak terdeteksi di PC ini (127.0.0.1:18789)
+                </span>
+              </div>
+            </div>
+
+            <div class="form-field">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                <label class="form-label" style="margin:0;">Printer Lokal PC Ini (opsional)</label>
+                <button
+                  v-if="terminalDraft.printMode === 'local_agent'"
+                  type="button"
+                  class="btn-pill btn-outline btn-sm"
+                  :disabled="scanningUsb"
+                  @click="scanLocalUsbPrinters"
+                >
+                  {{ scanningUsb ? 'Memindai...' : 'Pindai Printer USB PC Ini' }}
+                </button>
+              </div>
+              <select
+                v-if="terminalDraft.printMode === 'local_agent' && localUsbPrinters.length"
+                class="form-select"
+                style="margin-top:6px;"
+                @change="(e) => { if (e.target.value) terminalDraft.localPrinterName = e.target.value; }"
+              >
+                <option value="">-- Pilih Printer USB PC Ini ({{ localUsbPrinters.length }}) --</option>
+                <option v-for="p in localUsbPrinters" :key="p" :value="p">{{ p }}</option>
+              </select>
+              <input
+                v-model="terminalDraft.localPrinterName"
+                class="form-input"
+                style="margin-top:6px;"
+                :placeholder="terminalDraft.printMode === 'local_agent' ? 'Pilih dari hasil pindai atau kosong = printer default Windows' : 'Kosong = ikut server, atau \\\\PC-KASIR2\\POS-80'"
+              />
+              <div v-if="terminalDraft.printMode === 'local_agent'" style="display:flex;gap:8px;margin-top:6px;flex-wrap:wrap;">
+                <button type="button" class="btn-pill btn-outline btn-sm" @click="runAgentTestPrint">Tes Cetak USB</button>
+                <button type="button" class="btn-pill btn-outline btn-sm" @click="runAgentOpenDrawer">Tes Buka Laci USB</button>
+              </div>
             </div>
 
             <div class="form-field">
@@ -267,6 +312,12 @@ import { useRoute, useRouter } from 'vue-router';
 import ShiftModal from './ShiftModal.vue';
 import { api } from '../lib/api';
 import { initials } from '../lib/format';
+import {
+  checkPrintAgent,
+  listLocalUsbPrinters,
+  openDrawerViaAgent,
+  testPrintViaAgent,
+} from '../lib/printAgent';
 import { useAuthStore } from '../stores/auth';
 import { usePosStore } from '../stores/pos';
 import { useTerminalStore } from '../stores/terminal';
@@ -289,7 +340,17 @@ const sidebarCollapsed = ref(localStorage.getItem('pos_sidebar_collapsed') === '
 const mobileMenuOpen = ref(false);
 const shiftModalOpen = ref(false);
 const terminalModalOpen = ref(false);
-const terminalDraft = reactive({ terminalId: null, localPrinterName: '', localPaperWidth: '', serverUrl: '' });
+const terminalDraft = reactive({
+  terminalId: null,
+  localPrinterName: '',
+  localPaperWidth: '',
+  serverUrl: '',
+  printMode: 'server',
+  printAgentUrl: 'http://127.0.0.1:18789',
+});
+const agentStatus = ref(null);
+const localUsbPrinters = ref([]);
+const scanningUsb = ref(false);
 const switchModalOpen = ref(false);
 const quickUsers = ref([]);
 const switchUsername = ref('');
@@ -433,7 +494,56 @@ async function openTerminalModal() {
   terminalDraft.localPrinterName = terminal.localPrinterName;
   terminalDraft.localPaperWidth = terminal.localPaperWidth;
   terminalDraft.serverUrl = terminal.serverUrl;
+  terminalDraft.printMode = terminal.printMode;
+  terminalDraft.printAgentUrl = terminal.printAgentUrl;
+  localUsbPrinters.value = [];
   terminalModalOpen.value = true;
+
+  agentStatus.value = await checkPrintAgent();
+  if (agentStatus.value) {
+    try {
+      const res = await listLocalUsbPrinters();
+      localUsbPrinters.value = res.data || [];
+    } catch {
+      // ignore
+    }
+  }
+}
+
+async function scanLocalUsbPrinters() {
+  scanningUsb.value = true;
+  try {
+    agentStatus.value = await checkPrintAgent();
+    const res = await listLocalUsbPrinters();
+    localUsbPrinters.value = res.data || [];
+    if (!localUsbPrinters.value.length) {
+      toast.info('Tidak ada printer USB terpasang di Windows PC ini.');
+    } else {
+      toast.success(`Terdeteksi ${localUsbPrinters.value.length} printer USB lokal.`);
+    }
+  } catch (e) {
+    toast.error(e.message);
+  } finally {
+    scanningUsb.value = false;
+  }
+}
+
+async function runAgentTestPrint() {
+  try {
+    await testPrintViaAgent(terminalDraft.localPrinterName);
+    toast.success('Tes cetak dikirim ke printer USB PC ini.');
+  } catch (e) {
+    toast.error(e.message);
+  }
+}
+
+async function runAgentOpenDrawer() {
+  try {
+    await openDrawerViaAgent(terminalDraft.localPrinterName);
+    toast.success('Perintah buka laci uang dikirim ke printer USB PC ini.');
+  } catch (e) {
+    toast.error(e.message);
+  }
 }
 
 async function saveTerminalConfig() {

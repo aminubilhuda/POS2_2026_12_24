@@ -177,6 +177,30 @@ Copy-Item -Path (Join-Path $InstallerRoot 'scripts\Setup-Shortcut-Desktop.bat') 
 Copy-Item -Path (Join-Path $InstallerRoot 'scripts\Buka-Firewall-LAN.bat') -Destination (Join-Path $StageDir 'Buka-Firewall-LAN.bat') -Force
 Copy-Item -Path (Join-Path $InstallerRoot 'scripts\Hubungkan-Kasir-Client.bat') -Destination (Join-Path $StageDir 'Hubungkan-Kasir-Client.bat') -Force
 
+@'
+Set fso = CreateObject("Scripting.FileSystemObject")
+Set shell = CreateObject("WScript.Shell")
+rootDir = fso.GetParentFolderName(WScript.ScriptFullName)
+psScript = fso.BuildPath(rootDir, "scripts\TokoKu-Print-Agent.ps1")
+cmd = "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File """ & psScript & """"
+shell.Run cmd, 0, False
+'@ | Set-Content -Path (Join-Path $StageDir 'TokoKu-Print-Agent.vbs') -Encoding ASCII
+
+# Always build the ultra-lightweight Client + USB Print Agent Kit (~15 KB) for PC Kasir 2-5
+$ClientStage = Join-Path $InstallerRoot 'build\client-kit'
+if (Test-Path $ClientStage) { Remove-Item -Path $ClientStage -Recurse -Force }
+New-Item -ItemType Directory -Path (Join-Path $ClientStage 'scripts'), (Join-Path $ClientStage 'assets') -Force | Out-Null
+Copy-Item -Path (Join-Path $InstallerRoot 'scripts\TokoKu-Print-Agent.ps1') -Destination (Join-Path $ClientStage 'scripts\') -Force
+Copy-Item -Path (Join-Path $InstallerRoot 'scripts\Launch-Print-Agent.vbs') -Destination (Join-Path $ClientStage 'scripts\') -Force
+Copy-Item -Path (Join-Path $InstallerRoot 'scripts\Hubungkan-Kasir-Client.bat') -Destination (Join-Path $ClientStage 'Hubungkan-Kasir-Client.bat') -Force
+Copy-Item -Path (Join-Path $InstallerRoot 'assets\tokoku.ico') -Destination (Join-Path $ClientStage 'assets\') -Force
+Copy-Item -Path (Join-Path $StageDir 'TokoKu-Print-Agent.vbs') -Destination (Join-Path $ClientStage 'TokoKu-Print-Agent.vbs') -Force
+
+$clientZip = Join-Path $DistDir "TokoKu-POS-Client-PrintAgent-v$Version-win64.zip"
+if (Test-Path $clientZip) { Remove-Item $clientZip -Force }
+Compress-Archive -Path "$ClientStage\*" -DestinationPath $clientZip -CompressionLevel Optimal
+Write-Host "[OK] Client + USB Print Agent Kit siap: $clientZip" -ForegroundColor Green
+
 # Optional Portable ZIP
 if ($CreatePortableZip -or $SkipInstaller) {
     $zipOut = Join-Path $DistDir "TokoKu-POS-Portable-v$Version-win64.zip"

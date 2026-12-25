@@ -21,8 +21,9 @@
       </div>
       <div class="modal-footer">
         <button type="button" class="btn-pill btn-outline" @click="$emit('close')">Tutup (Esc)</button>
+        <button type="button" class="btn-pill btn-outline" @click="printBrowser">Cetak Browser</button>
         <button type="button" class="btn-pill btn-pink" :disabled="printing" @click="doPrint">
-          {{ printing ? 'Mencetak...' : 'Cetak ESC/POS' }}
+          {{ printing ? 'Mencetak...' : (terminal.printMode === 'local_agent' ? 'Cetak USB Lokal' : 'Cetak ESC/POS') }}
         </button>
       </div>
     </div>
@@ -32,6 +33,7 @@
 <script setup>
 import { ref } from 'vue';
 import { api } from '../lib/api';
+import { printRawViaAgent } from '../lib/printAgent';
 import { useTerminalStore } from '../stores/terminal';
 import { useToastStore } from '../stores/toast';
 
@@ -47,14 +49,33 @@ const toast = useToastStore();
 const printing = ref(false);
 const printError = ref('');
 
+function printBrowser() {
+  window.print();
+}
+
 async function doPrint() {
   printError.value = '';
-  if (!props.saleId) {
+  if (!props.saleId && !props.receipt?.escpos_base64) {
     window.print();
     return;
   }
   printing.value = true;
   try {
+    if (terminal.printMode === 'local_agent') {
+      let escposBase64 = props.receipt?.escpos_base64 || '';
+      const targetWidth = terminal.localPaperWidth ? Number(terminal.localPaperWidth) : null;
+      if (props.saleId && (!escposBase64 || (targetWidth && props.receipt?.paper_width_mm !== targetWidth))) {
+        const q = targetWidth ? `?paper_width=${targetWidth}` : '';
+        const res = await api.get(`/sales/${props.saleId}/receipt${q}`);
+        escposBase64 = res.data?.escpos_base64 || '';
+      }
+      await printRawViaAgent(escposBase64, terminal.localPrinterName);
+      toast.success('Struk dikirim ke printer USB lokal PC ini.');
+      emit('printer-error', '');
+      emit('close');
+      return;
+    }
+
     await api.post(`/sales/${props.saleId}/print`, {
       printer_name: terminal.localPrinterName || null,
       paper_width: terminal.localPaperWidth ? Number(terminal.localPaperWidth) : null,
